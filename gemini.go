@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 	"time"
 
@@ -201,7 +200,7 @@ func GeminiCallAPI(modelName string, promptText string, ctx context.Context, cli
 }
 
 // GeminiLowerWrapper calls the Gemini API
-func GeminiLowerWrapper(promptText string, ctx context.Context, client *genai.Client, mock bool, logToJsonl bool, quietMode bool) (string, error) {
+func GeminiLowerWrapper(promptText string, ctx context.Context, client *genai.Client, mock bool, raw bool) (string, error) {
 	// Start the timer
 	startTime := time.Now()
 	modelName := DefaultModels.Gemini
@@ -223,24 +222,7 @@ func GeminiLowerWrapper(promptText string, ctx context.Context, client *genai.Cl
 	}
 	duration := time.Since(startTime)
 
-	// Log successful model call only if logging is enabled
-	if logToJsonl {
-		logEntry := LogEntry{
-			ModelName:     modelName,
-			TotalTokens:   int(totalTokenCount),
-			Duration:      duration.Seconds(),
-			StopReason:    finishReason,
-			PromptText:    promptText,
-			ModelResponse: buffer,
-			Timestamp:     time.Now(),
-		}
-		if err := WriteLogEntry(logEntry); err != nil {
-			// Log error but don't fail the request
-			fmt.Fprintf(os.Stderr, "Failed to write log entry: %v\n", err)
-		}
-	}
-
-	if quietMode {
+	if raw {
 		return buffer, nil
 	}
 
@@ -251,7 +233,7 @@ func GeminiLowerWrapper(promptText string, ctx context.Context, client *genai.Cl
 	}
 }
 
-func GeminiMiddleWrapper(promptText string, mock bool, logToJsonl bool, quietMode bool) (string, error) {
+func GeminiMiddleWrapper(promptText string, mock bool, raw bool) (string, error) {
 	// --- Get API Key ---
 	apiKey := GetGeminiAPIKeyOrBail()
 
@@ -267,7 +249,7 @@ func GeminiMiddleWrapper(promptText string, mock bool, logToJsonl bool, quietMod
 	// Ensure the client is closed when main function finishes
 	defer client.Close()
 
-	return GeminiLowerWrapper(promptText, ctx, client, mock, logToJsonl, quietMode)
+	return GeminiLowerWrapper(promptText, ctx, client, mock, raw)
 }
 
 // geminiChat handles interactive chat with conversation history
@@ -311,13 +293,13 @@ func geminiChat(history []ChatMessage, userInput string, modelName string) (stri
 	return response, nil
 }
 
-func GeminiWrapper(promptText string, mock bool, logToJsonl bool, quietMode bool) (string, error) {
-	s, err := GeminiMiddleWrapper(promptText, mock, logToJsonl, quietMode)
+func GeminiWrapper(promptText string, mock bool, raw bool) (string, error) {
+	s, err := GeminiMiddleWrapper(promptText, mock, raw)
 	if err != nil {
 		return "", err
 	}
 	s += "\n"
-	if quietMode {
+	if raw {
 		return s, nil
 	}
 	return fmt.Sprintf("# Gemini\n%s\n", s), nil

@@ -3,20 +3,20 @@ package main
 import (
 	"fmt"
 	"os"
-	"strconv"
 	"strings"
 
 	"github.com/openai/openai-go/v2/shared"
 )
 
-func isFlag(s string, arg string) bool {
-	// note this may only work on ascii input
-
-	// first strip whitespace from s
-	s2 := strings.TrimSpace(s)
-
-	// test it's the same
-	return s2 == arg
+// unknownFlag is the error for an option handleOpts has no case for. The retired
+// logging flags say so: ignoring them silently would turn an old `gollm -rl 3`
+// into the prompt "3" sent to every provider
+func unknownFlag(arg string) error {
+	switch arg {
+	case "-l", "-rl":
+		return fmt.Errorf("%s was removed: gollm keeps no log of its own, LLM Proxy traces every call it routes", arg)
+	}
+	return fmt.Errorf("unknown option %s (gollm -h lists them)", arg)
 }
 
 // providerFlag returns the use* flag in o for a provider gollm has a client for,
@@ -58,19 +58,29 @@ func (o *optionsStruct) modelCount() int {
 	return len(o.selectedProviders()) + len(o.passthroughModels)
 }
 
+// singleAction reports whether a flag that prints something and exits is set
+// (-h, -v, -t, -lg, -lc, -la), so the run will call no model
+func (o *optionsStruct) singleAction() bool {
+	return o.printUsage || o.printVersion || o.printAPIKeys || o.listGeminiModels || o.listOpenAIModels || o.listAnthropicModels
+}
+
 func handleOpts(argv []string, argc int) (optionsStruct, error) {
 	var opts optionsStruct
 
 	opts.useGemini, opts.usePerplexity, opts.useChatGPT, opts.useCerebras, opts.useClaude, opts.useDeepseek = false, false, false, false, false, false
-	opts.logToJsonl = false
-	opts.readLog = false
 
 	// index of the argument consumed as the value of -m (so it isn't taken as the prompt)
 	modelValueIdx := -1
 
-	// loop through each arg
+	// loop through each arg; argv[0] is the program name, which never starts with
+	// a dash, so it falls through the default case untouched
 	for idx, each := range argv {
-		if isFlag(each, "-m") {
+		if idx == modelValueIdx {
+			continue
+		}
+
+		switch arg := strings.TrimSpace(each); arg {
+		case "-m":
 			if idx+1 >= argc {
 				return opts, fmt.Errorf("-m requires a model in the form provider/model, e.g. openai/gpt-6.2-sol")
 			}
@@ -91,164 +101,101 @@ func handleOpts(argv []string, argc int) (optionsStruct, error) {
 				opts.passthroughModels = append(opts.passthroughModels, model)
 			}
 			modelValueIdx = idx + 1
-		}
-
-		if isFlag(each, "-rl") {
-			opts.readLog = true
-			// negative means print all
-			var logIdx = -1
-			// look ahead and see if the next argument can be an integer
-			// if it can be, that's our idx for ReadLogIdx
-
-			// if there is a next arg
-			if idx+1 < argc {
-				// try to atoi the next arg
-				intArg, err := strconv.Atoi(argv[idx+1])
-				// if successful use it
-				if err == nil {
-					logIdx = intArg
-					// otherwise we need to raise an error
-				} else {
-					Fatalf("Invalid log index: %s, error is %s", argv[idx+1], err.Error())
-				}
-			}
-			opts.readLogIdx = logIdx
-		}
-
-		if isFlag(each, "-h") {
+		case "-h":
 			opts.printUsage = true
-		}
-
-		if isFlag(each, "-v") || isFlag(each, "--version") {
+		case "-v", "--version":
 			opts.printVersion = true
-		}
-
-		if isFlag(each, "-t") {
+		case "-t":
 			opts.printAPIKeys = true
-		}
-
-		if isFlag(each, "-lg") {
+		case "-lg":
 			opts.listGeminiModels = true
-		}
-
-		if isFlag(each, "-lc") {
+		case "-lc":
 			opts.listOpenAIModels = true
-		}
-
-		if isFlag(each, "-la") {
+		case "-la":
 			opts.listAnthropicModels = true
-		}
-
-		if isFlag(each, "-q") {
-			opts.quietMode = true
-
-			if opts.logToJsonl {
-				opts.logToJsonl = false
-			}
-		}
-
-		if isFlag(each, "-l") {
-			if opts.quietMode {
-				fmt.Fprintf(os.Stderr, "Ignoring logging arg as quiet mode activated\n")
-			} else if opts.interactive {
-				fmt.Fprintf(os.Stderr, "Ignoring logging arg as interactive mode activated\n")
-			} else {
-				opts.logToJsonl = true
-			}
-		}
-
-		if isFlag(each, "-c") {
+		case "-r", "-q": // -q is raw mode's old name, kept as an alias
+			opts.rawMode = true
+		case "-c":
 			opts.useChatGPT = true
-		}
-
-		if isFlag(each, "-g") {
+		case "-g":
 			opts.useGemini = true
-		}
-
-		if isFlag(each, "-p") {
+		case "-p":
 			opts.usePerplexity = true
-		}
-
-		if isFlag(each, "-f") {
+		case "-f":
 			opts.useCerebras = true
-		}
-
-		if isFlag(each, "-s") {
+		case "-s":
 			opts.useClaude = true
-		}
-
-		if isFlag(each, "-d") {
+		case "-d":
 			opts.useDeepseek = true
-		}
-
-		if isFlag(each, "-x") {
+		case "-x":
 			opts.bypassLLMProxy = true
-		}
-
-		// Claude and ChatGPT combo
-		if isFlag(each, "-b") {
+		case "-b":
+			// Claude and ChatGPT combo
 			opts.useClaude = true
 			opts.useChatGPT = true
-		}
-
-		if isFlag(each, "-i") {
+		case "-i":
 			opts.interactive = true
-			// Interactive mode is incompatible with logging
-			if opts.logToJsonl {
-				opts.logToJsonl = false
+		default:
+			// anything else that looks like an option is one gollm doesn't have;
+			// a bare word is left for the prompt check below
+			if strings.HasPrefix(arg, "-") {
+				return opts, unknownFlag(arg)
 			}
 		}
 	}
 
-	// If we specify a model and readlog is set we want an error
-	// (-x is a bypass flag, not a model, so it doesn't count)
-	if opts.modelCount() > 0 && opts.readLog {
-		return opts, fmt.Errorf("-rl provided with a model specifier flag, please provide just one or the other")
-	}
-
-	// Interactive mode requires exactly one model
-	if opts.interactive {
+	// Interactive mode and raw mode each need exactly one model: a chat has one
+	// partner, and raw output has no header to say which model answered
+	if opts.interactive || opts.rawMode {
 		switch n := opts.modelCount(); {
 		case n == 0:
 			// Default to the first preferred provider with an API key
-			*providerFlag(&opts, GetPreferredProvider()) = true
+			p := GetPreferredProvider()
+			*providerFlag(&opts, p) = true
+			opts.providerDefaulted = true
+			if !opts.interactive && !opts.singleAction() {
+				// interactive mode names its provider in the welcome header; raw mode
+				// prints nothing else (and -h, -v, -t, -l* call no model, so no note)
+				fmt.Fprintf(os.Stderr, "raw mode (-r) with no model selected: using %s\n", p)
+			}
 		case n > 1:
-			return opts, fmt.Errorf("interactive mode (-i) requires exactly one model, got %d", n)
+			mode := "interactive mode (-i)"
+			if !opts.interactive {
+				mode = "raw mode (-r)"
+			}
+			return opts, fmt.Errorf("%s requires exactly one model, got %d", mode, n)
 		}
 	}
 
 	// Functionality for including the prompt as an argument
-	// (unless we have set readLog)
-	if !opts.readLog {
-		// take the last arg
-		// and see if there is the flag character "-" in it
-		// if there is not, we assume a prompt
-		lastArg := argv[argc-1]
-		if argc-1 == modelValueIdx {
-			// the last arg is the value of -m, not a prompt
-			lastArg = "-"
-		}
-		lastArgContainsDash := strings.Contains(lastArg, "-")
+	// take the last arg
+	// and see if there is the flag character "-" in it
+	// if there is not, we assume a prompt
+	lastArg := argv[argc-1]
+	if argc-1 == modelValueIdx {
+		// the last arg is the value of -m, not a prompt
+		lastArg = "-"
+	}
+	lastArgContainsDash := strings.Contains(lastArg, "-")
 
-		if !lastArgContainsDash {
+	if !lastArgContainsDash {
+		opts.promptText = lastArg
+	} else {
+		// impliedly there is a dash
+		// the last arg may or may not be a prompt
+		// let's see if the first rune is a dash
+		lastArgAsRunes := []rune(lastArg)
+
+		// if it's not, we can assume it's a prompt
+		if len(lastArgAsRunes) > 0 && lastArgAsRunes[0] != '-' {
 			opts.promptText = lastArg
-		} else {
-			// impliedly there is a dash
-			// the last arg may or may not be a prompt
-			// let's see if the first rune is a dash
-			lastArgAsRunes := []rune(lastArg)
-
-			// if it's not, we can assume it's a prompt
-			if len(lastArgAsRunes) > 0 && lastArgAsRunes[0] != '-' {
-				opts.promptText = lastArg
-			}
 		}
 	}
 
 	// If none explicitly selected
 	if opts.modelCount() == 0 {
-		// and we have not set readLog or interactive mode
-		if !opts.readLog && !opts.interactive {
+		// and we have not set interactive mode
+		if !opts.interactive {
 			// then use all models; providers without API keys are skipped later in callModels
 			opts.modelsImplied = true
 			opts.useChatGPT, opts.useGemini, opts.usePerplexity, opts.useCerebras, opts.useClaude, opts.useDeepseek = true, true, true, true, true, true
@@ -382,4 +329,43 @@ func requireProxyForPassthrough(o optionsStruct) {
 	if msg := passthroughProxyError(o); msg != "" {
 		Fatalf("%s", msg)
 	}
+}
+
+// noAPIKeysMessage is what a run with no usable API key and no proxy dies with
+const noAPIKeysMessage = "No API keys set — set at least one of the environment variables listed in gollm -h"
+
+// defaultedProviderKeyError is the message for a run whose one provider was picked
+// by GetPreferredProvider (so -i or -r with no model flag) but has no API key and no
+// proxy to supply one. GetPreferredProvider returns the first provider with a key,
+// so if the one it picked has none, none has: say that, rather than letting the
+// provider's own wrapper complain about its particular variable. "" when fine.
+func defaultedProviderKeyError(o optionsStruct) string {
+	if !o.providerDefaulted || o.useLLMProxy {
+		return ""
+	}
+	for _, p := range o.selectedProviders() {
+		if !hasAPIKey(p) {
+			return noAPIKeysMessage
+		}
+	}
+	return ""
+}
+
+// requireKeyForDefaultedProvider exits with defaultedProviderKeyError's message
+// when there is one; callModels and InteractiveSession call it after
+// requireProxyForPassthrough, once the proxy decision is known
+func requireKeyForDefaultedProvider(o optionsStruct) {
+	if msg := defaultedProviderKeyError(o); msg != "" {
+		Fatalf("%s", msg)
+	}
+}
+
+func getHomeDir() string {
+	homeDir, err := os.UserHomeDir()
+
+	if err != nil {
+		Fatalf("failed to get user home directory: %s", err)
+	}
+
+	return homeDir
 }

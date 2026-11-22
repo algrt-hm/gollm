@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"reflect"
@@ -140,7 +141,7 @@ func TestFilletHelp(t *testing.T) {
 	}
 
 	helpFromReadme := ret[0]
-	helpFromCode := PrintUsage(true, logPathToPrint, true)
+	helpFromCode := PrintUsage(true, true)
 
 	// remove leading and trailing whitespace
 	helpFromReadme = strings.TrimSpace(helpFromReadme)
@@ -182,7 +183,7 @@ func TestFilletHelp(t *testing.T) {
 }
 
 func TestPrintUsageOfflineStatusLine(t *testing.T) {
-	usage := PrintUsage(false, logPathToPrint, false)
+	usage := PrintUsage(false, false)
 	if !strings.Contains(usage, "- You are offline (or internet connectivity could not be verified)") {
 		t.Errorf("Expected offline status line in usage output, got:\n%s", usage)
 	}
@@ -203,21 +204,15 @@ func TestHandleOpts(t *testing.T) {
 	t.Run("prompt_only_argument", func(t *testing.T) {
 		prompt := "Please tell me about yourself"
 
-		// Test that when no -rl the last argument can be considered a prompt
+		// Test that the last argument can be considered a prompt
 		expected := optionsStruct{
-			useGemini:     true,
-			usePerplexity: true,
-			useChatGPT:    true,
-			useCerebras:   true,
-			useClaude:     true,
-			useDeepseek:   true,
-			modelsImplied: true,
-			logToJsonl:    false,
-			quietMode:     false,
-
-			readLog:    false,
-			readLogIdx: 0,
-
+			useGemini:        true,
+			usePerplexity:    true,
+			useChatGPT:       true,
+			useCerebras:      true,
+			useClaude:        true,
+			useDeepseek:      true,
+			modelsImplied:    true,
 			printUsage:       false,
 			printAPIKeys:     false,
 			listGeminiModels: false,
@@ -240,60 +235,15 @@ func TestHandleOpts(t *testing.T) {
 		}
 	})
 
-	t.Run("read_log_with_index", func(t *testing.T) {
-		// Test that when -rl the last argument can not be considered a prompt
-		// we expect
-		// readLog to be true
-		// readLogIdx == 10
-		// promptText == ""
-
-		expected := optionsStruct{
-			useGemini:     false,
-			usePerplexity: false,
-			useChatGPT:    false,
-			useCerebras:   false,
-			logToJsonl:    false,
-			quietMode:     false,
-
-			readLog:    true,
-			readLogIdx: 10,
-
-			printUsage:       false,
-			printAPIKeys:     false,
-			listGeminiModels: false,
-			listOpenAIModels: false,
-
-			promptText: "",
-		}
-
-		// -rl with idx 10
-		argv := []string{"-rl", "10"}
-		printArgv(argv)
-
-		ret, err := handleOpts(argv, len(argv))
-		if err != nil {
-			t.Errorf("Expected no error, got %v", err)
-		}
-		if !reflect.DeepEqual(ret, expected) {
-			t.Errorf("\nExpected %+v\nGot %+v", expected, ret)
-		}
-	})
-
 	t.Run("multiple_model_flags_with_prompt", func(t *testing.T) {
 		// If we want ChatGPT and Gemini ...
 		expectedPrompt := "Expected prompt"
 
 		expected := optionsStruct{
-			useGemini:     true,
-			usePerplexity: false,
-			useChatGPT:    true,
-			useCerebras:   false,
-			logToJsonl:    false,
-			quietMode:     false,
-
-			readLog:    false,
-			readLogIdx: 0,
-
+			useGemini:        true,
+			usePerplexity:    false,
+			useChatGPT:       true,
+			useCerebras:      false,
 			printUsage:       false,
 			printAPIKeys:     false,
 			listGeminiModels: false,
@@ -303,7 +253,7 @@ func TestHandleOpts(t *testing.T) {
 		}
 
 		// -c and -g with prompt
-		argv := []string{"-c", "-g", expectedPrompt}
+		argv := []string{"gollm", "-c", "-g", expectedPrompt}
 		printArgv(argv)
 
 		ret, err := handleOpts(argv, len(argv))
@@ -312,51 +262,6 @@ func TestHandleOpts(t *testing.T) {
 		}
 		if !reflect.DeepEqual(ret, expected) {
 			t.Errorf("\nExpected %+v\nGot %+v", expected, ret)
-		}
-	})
-
-	t.Run("read_log_without_index_is_fine", func(t *testing.T) {
-		// -rl on its own should is fine
-		argv := []string{"-rl"}
-		printArgv(argv)
-
-		expected := optionsStruct{
-			useGemini:     false,
-			usePerplexity: false,
-			useChatGPT:    false,
-			useCerebras:   false,
-			logToJsonl:    false,
-			quietMode:     false,
-
-			readLog:    true,
-			readLogIdx: -1,
-
-			printUsage:       false,
-			printAPIKeys:     false,
-			listGeminiModels: false,
-			listOpenAIModels: false,
-
-			promptText: "",
-		}
-
-		ret, err := handleOpts(argv, len(argv))
-		if err != nil {
-			t.Errorf("Expected no error, got %v", err)
-		}
-		if !reflect.DeepEqual(ret, expected) {
-			t.Errorf("\nExpected %+v\nGot %+v", expected, ret)
-		}
-	})
-
-	t.Run("read_log_with_model_flag_should_error", func(t *testing.T) {
-		// -rl with an index with a model is somewhat confusing so should result in an error
-		argv := []string{"-rl", "1", "-c"}
-		printArgv(argv)
-
-		_, err := handleOpts(argv, len(argv))
-		expectedErr := fmt.Errorf("-rl provided with a model specifier flag, please provide just one or the other")
-		if err == nil || err.Error() != expectedErr.Error() {
-			t.Errorf("\nExpected error %+v\nGot %+v", expectedErr, err)
 		}
 	})
 
@@ -367,19 +272,13 @@ func TestHandleOpts(t *testing.T) {
 		printArgv(argv)
 
 		expected := optionsStruct{
-			useGemini:     true,
-			usePerplexity: true,
-			useChatGPT:    true,
-			useCerebras:   true,
-			useClaude:     true,
-			useDeepseek:   true,
-			modelsImplied: true,
-			logToJsonl:    false,
-			quietMode:     false,
-
-			readLog:    false,
-			readLogIdx: 0,
-
+			useGemini:        true,
+			usePerplexity:    true,
+			useChatGPT:       true,
+			useCerebras:      true,
+			useClaude:        true,
+			useDeepseek:      true,
+			modelsImplied:    true,
 			printUsage:       false,
 			printAPIKeys:     false,
 			listGeminiModels: false,
@@ -404,20 +303,14 @@ func TestHandleOpts(t *testing.T) {
 
 		prompt := "How to get not-a-time value for Pandas in python"
 
-		argv := []string{"-f", prompt}
+		argv := []string{"gollm", "-f", prompt}
 		printArgv(argv)
 
 		expected := optionsStruct{
-			useGemini:     false,
-			usePerplexity: false,
-			useChatGPT:    false,
-			useCerebras:   true,
-			logToJsonl:    false,
-			quietMode:     false,
-
-			readLog:    false,
-			readLogIdx: 0,
-
+			useGemini:        false,
+			usePerplexity:    false,
+			useChatGPT:       false,
+			useCerebras:      true,
 			printUsage:       false,
 			printAPIKeys:     false,
 			listGeminiModels: false,
@@ -440,20 +333,14 @@ func TestHandleOpts(t *testing.T) {
 
 		prompt := "Does MCP work with load-balancers etc?"
 
-		argv := []string{"-g", prompt}
+		argv := []string{"gollm", "-g", prompt}
 		printArgv(argv)
 
 		expected := optionsStruct{
-			useGemini:     true,
-			usePerplexity: false,
-			useChatGPT:    false,
-			useCerebras:   false,
-			logToJsonl:    false,
-			quietMode:     false,
-
-			readLog:    false,
-			readLogIdx: 0,
-
+			useGemini:        true,
+			usePerplexity:    false,
+			useChatGPT:       false,
+			useCerebras:      false,
 			printUsage:       false,
 			printAPIKeys:     false,
 			listGeminiModels: false,
@@ -508,43 +395,9 @@ func TestCheckCarriageReturns(t *testing.T) {
 }
 
 func TestInteractiveModeFlags(t *testing.T) {
-	t.Run("logging_then_interactive_ignores_logging", func(t *testing.T) {
-		// gollm -l -i should enter interactive mode with logging disabled
-		argv := []string{"-l", "-i"}
-
-		ret, err := handleOpts(argv, len(argv))
-		if err != nil {
-			t.Errorf("Expected no error, got %v", err)
-		}
-
-		if !ret.interactive {
-			t.Errorf("Expected interactive to be true")
-		}
-		if ret.logToJsonl {
-			t.Errorf("Expected logToJsonl to be false in interactive mode")
-		}
-	})
-
-	t.Run("interactive_then_logging_ignores_logging", func(t *testing.T) {
-		// gollm -i -l should also enter interactive mode with logging disabled
-		argv := []string{"-i", "-l"}
-
-		ret, err := handleOpts(argv, len(argv))
-		if err != nil {
-			t.Errorf("Expected no error, got %v", err)
-		}
-
-		if !ret.interactive {
-			t.Errorf("Expected interactive to be true")
-		}
-		if ret.logToJsonl {
-			t.Errorf("Expected logToJsonl to be false in interactive mode")
-		}
-	})
-
 	t.Run("interactive_with_single_model_flag", func(t *testing.T) {
 		// gollm -i -s should use Claude in interactive mode
-		argv := []string{"-i", "-s"}
+		argv := []string{"gollm", "-i", "-s"}
 
 		ret, err := handleOpts(argv, len(argv))
 		if err != nil {
@@ -561,7 +414,7 @@ func TestInteractiveModeFlags(t *testing.T) {
 
 	t.Run("interactive_with_multiple_models_should_error", func(t *testing.T) {
 		// gollm -i -s -c should error (multiple models)
-		argv := []string{"-i", "-s", "-c"}
+		argv := []string{"gollm", "-i", "-s", "-c"}
 
 		_, err := handleOpts(argv, len(argv))
 		if err == nil {
@@ -571,7 +424,7 @@ func TestInteractiveModeFlags(t *testing.T) {
 
 	t.Run("interactive_with_combo_flag_should_error", func(t *testing.T) {
 		// gollm -i -b should error (-b sets both Claude and ChatGPT)
-		argv := []string{"-i", "-b"}
+		argv := []string{"gollm", "-i", "-b"}
 
 		_, err := handleOpts(argv, len(argv))
 		if err == nil {
@@ -613,7 +466,7 @@ func TestPrintUsageHidesSetEnvExamples(t *testing.T) {
 	t.Setenv("OPENAI_API_KEY", "test")
 	t.Setenv("ANTHROPIC_API_KEY", "")
 
-	usage := PrintUsage(true, logPathToPrint, false)
+	usage := PrintUsage(true, false)
 	if strings.Contains(usage, `export OPENAI_API_KEY=`) {
 		t.Errorf("expected no export example for a set variable, got:\n%s", usage)
 	}
@@ -621,7 +474,7 @@ func TestPrintUsageHidesSetEnvExamples(t *testing.T) {
 		t.Errorf("expected an export example for an unset variable, got:\n%s", usage)
 	}
 
-	all := PrintUsage(true, logPathToPrint, true)
+	all := PrintUsage(true, true)
 	if !strings.Contains(all, `export OPENAI_API_KEY=`) {
 		t.Errorf("expected includeAllKeys to show every export example, got:\n%s", all)
 	}
@@ -631,7 +484,7 @@ func TestPrintUsageNoEnvHeadingWhenAllSet(t *testing.T) {
 	for _, k := range []string{"PERPLEXITY_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "CEREBRAS_API_KEY", "ANTHROPIC_API_KEY", "DEEPSEEK_API_KEY", "LLM_PROXY_URL"} {
 		t.Setenv(k, "test")
 	}
-	if usage := PrintUsage(true, logPathToPrint, false); strings.Contains(usage, "API keys should be set") {
+	if usage := PrintUsage(true, false); strings.Contains(usage, "API keys should be set") {
 		t.Errorf("expected no environment variable heading when everything is set, got:\n%s", usage)
 	}
 }
@@ -728,7 +581,7 @@ func TestHandleOptsModelFlagGollmProviderName(t *testing.T) {
 
 func TestHandleOptsModelFlagLastArgNotPrompt(t *testing.T) {
 	// with piped input the model value may be the last arg; it must not become the prompt
-	argv := []string{"gollm", "-q", "-m", "gemini/gemini-3.5-flash"}
+	argv := []string{"gollm", "-r", "-m", "gemini/gemini-3.5-flash"}
 	opts, err := handleOpts(argv, len(argv))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -879,5 +732,187 @@ func TestIsKnownModel(t *testing.T) {
 		if got := isKnownModel(c.provider, c.model); got != c.want {
 			t.Errorf("isKnownModel(%s, %q) = %v, want %v", c.provider, c.model, got, c.want)
 		}
+	}
+}
+
+func TestHandleOptsRawFlag(t *testing.T) {
+	argv := []string{"gollm", "-r", "-c", "hello"}
+	opts, err := handleOpts(argv, len(argv))
+	if err != nil {
+		t.Fatalf("handleOpts: %v", err)
+	}
+	if !opts.rawMode {
+		t.Errorf("rawMode = false, want true")
+	}
+	if opts.promptText != "hello" {
+		t.Errorf("promptText = %q, want %q", opts.promptText, "hello")
+	}
+}
+
+func TestRenderWithGlamourRaw(t *testing.T) {
+	old := rawMode
+	rawMode = true
+	defer func() { rawMode = old }()
+
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	stdout := os.Stdout
+	os.Stdout = w
+	// restore even if RenderWithGlamour panics, or every later test writes to a closed pipe
+	defer func() { os.Stdout = stdout }()
+	RenderWithGlamour("# Title\n\n**bold**")
+	RenderWithGlamour("- item\n")
+	w.Close()
+	os.Stdout = stdout
+
+	got, err := io.ReadAll(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "# Title\n\n**bold**\n- item\n"
+	if string(got) != want {
+		t.Errorf("raw output = %q, want %q", string(got), want)
+	}
+}
+
+// Options gollm does not have are refused rather than ignored: the retired -l and
+// -rl say so, so an old `gollm -rl 3` can't become the prompt "3" sent to every
+// provider (-q lives on as an alias for -r, tested with raw mode below)
+func TestHandleOptsUnknownFlag(t *testing.T) {
+	cases := []struct {
+		argv []string
+		want string
+	}{
+		{[]string{"gollm", "-l"}, "removed"},
+		{[]string{"gollm", "-rl", "3"}, "removed"},
+		{[]string{"gollm", "-c", "-z", "hi"}, "unknown option -z"},
+		{[]string{"gollm", "-c", "--verbose"}, "unknown option --verbose"},
+	}
+	for _, c := range cases {
+		_, err := handleOpts(c.argv, len(c.argv))
+		if err == nil {
+			t.Errorf("handleOpts(%v): expected an error, got none", c.argv[1:])
+			continue
+		}
+		if !strings.Contains(err.Error(), c.want) {
+			t.Errorf("handleOpts(%v): error %q does not mention %q", c.argv[1:], err, c.want)
+		}
+	}
+
+	// a bare word that isn't last is still ignored, and -m's value is never an option
+	for _, argv := range [][]string{
+		{"gollm", "word", "-c", "hi"},
+		{"gollm", "-m", "openai/gpt-4o", "hi"},
+	} {
+		if _, err := handleOpts(argv, len(argv)); err != nil {
+			t.Errorf("handleOpts(%v): unexpected error %v", argv[1:], err)
+		}
+	}
+}
+
+// singleAction is true for the flags that print something and exit, and for
+// nothing else; handleOpts uses it to keep raw mode's "using X" note off those runs
+func TestSingleAction(t *testing.T) {
+	for _, flag := range []string{"-h", "-v", "--version", "-t", "-lg", "-lc", "-la"} {
+		argv := []string{"gollm", "-r", flag}
+		opts, err := handleOpts(argv, len(argv))
+		if err != nil {
+			t.Fatalf("handleOpts(-r %s): %v", flag, err)
+		}
+		if !opts.singleAction() {
+			t.Errorf("singleAction() with %s = false, want true", flag)
+		}
+	}
+	for _, argv := range [][]string{{"gollm", "-c", "hi"}, {"gollm", "-i", "-c"}, {"gollm", "-m", "openrouter/openai/gpt-4o", "hi"}} {
+		opts, err := handleOpts(argv, len(argv))
+		if err != nil {
+			t.Fatalf("handleOpts(%v): %v", argv[1:], err)
+		}
+		if opts.singleAction() {
+			t.Errorf("singleAction() with %v = true, want false", argv[1:])
+		}
+	}
+}
+
+// Raw mode prints the response with no header, so like -i it needs exactly one model
+func TestHandleOptsRawModeModels(t *testing.T) {
+	argv := []string{"gollm", "-r", "hi"}
+	opts, err := handleOpts(argv, len(argv))
+	if err != nil {
+		t.Fatalf("handleOpts(-r): %v", err)
+	}
+	if opts.modelsImplied {
+		t.Error("-r alone should pick one provider, not imply all of them")
+	}
+	if n := opts.modelCount(); n != 1 {
+		t.Errorf("-r alone selected %d models, want 1", n)
+	}
+	if opts.promptText != "hi" {
+		t.Errorf("promptText = %q, want %q", opts.promptText, "hi")
+	}
+	if !opts.providerDefaulted {
+		t.Error("-r alone should record that its provider was defaulted")
+	}
+	argv = []string{"gollm", "-r", "-c", "hi"}
+	if opts, err := handleOpts(argv, len(argv)); err != nil {
+		t.Fatalf("handleOpts(-r -c): %v", err)
+	} else if opts.providerDefaulted {
+		t.Error("-r -c names its provider, so providerDefaulted should be false")
+	}
+	argv = []string{"gollm", "-i"}
+	if opts, err := handleOpts(argv, len(argv)); err != nil {
+		t.Fatalf("handleOpts(-i): %v", err)
+	} else if !opts.providerDefaulted {
+		t.Error("-i alone should record that its provider was defaulted")
+	}
+
+	// -q, raw mode's old name, is an alias for -r
+	argv = []string{"gollm", "-q", "-c", "hi"}
+	if opts, err := handleOpts(argv, len(argv)); err != nil {
+		t.Errorf("handleOpts(-q -c): %v", err)
+	} else if !opts.rawMode || !opts.useChatGPT || opts.promptText != "hi" {
+		t.Errorf("-q -c hi: rawMode=%v useChatGPT=%v promptText=%q, want true/true/hi", opts.rawMode, opts.useChatGPT, opts.promptText)
+	}
+
+	for _, argv := range [][]string{
+		{"gollm", "-r", "-b", "hi"},
+		{"gollm", "-r", "-c", "-s", "hi"},
+		{"gollm", "-r", "-c", "-m", "openrouter/openai/gpt-4o"},
+	} {
+		if _, err := handleOpts(argv, len(argv)); err == nil {
+			t.Errorf("handleOpts(%v): expected an error for more than one model in raw mode", argv[1:])
+		} else if !strings.Contains(err.Error(), "raw mode (-r)") {
+			t.Errorf("handleOpts(%v): error %q should name raw mode", argv[1:], err)
+		}
+	}
+}
+
+// A provider picked by GetPreferredProvider that has no key means no provider has
+// one, so the run should say "no API keys" rather than name that provider's variable.
+// The proxy supplies keys itself, and a provider the caller named is their business.
+func TestDefaultedProviderKeyError(t *testing.T) {
+	t.Setenv("CEREBRAS_API_KEY", "")
+	defaulted := optionsStruct{useCerebras: true, providerDefaulted: true}
+	if got := defaultedProviderKeyError(defaulted); got != noAPIKeysMessage {
+		t.Errorf("defaulted provider with no key: got %q, want the no-API-keys message", got)
+	}
+
+	viaProxy := defaulted
+	viaProxy.useLLMProxy = true
+	if got := defaultedProviderKeyError(viaProxy); got != "" {
+		t.Errorf("proxy mode needs no local key, got %q", got)
+	}
+
+	named := optionsStruct{useCerebras: true}
+	if got := defaultedProviderKeyError(named); got != "" {
+		t.Errorf("a provider the caller named is left to its own wrapper, got %q", got)
+	}
+
+	t.Setenv("CEREBRAS_API_KEY", "test")
+	if got := defaultedProviderKeyError(defaulted); got != "" {
+		t.Errorf("defaulted provider with a key is fine, got %q", got)
 	}
 }

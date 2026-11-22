@@ -167,7 +167,7 @@ func llmproxyChat(history []ChatMessage, userInput string, model string, showCit
 }
 
 // LLMProxyWrapperForProvider wraps a call through the proxy for a specific provider
-func LLMProxyWrapperForProvider(providerName string, promptText string, model string, mock bool, logToJsonl bool, quietMode bool) (string, error) {
+func LLMProxyWrapperForProvider(providerName string, promptText string, model string, mock bool, raw bool) (string, error) {
 	fromTime := time.Now()
 
 	c, err := LLMProxyLowerWrapper(promptText, mock, model)
@@ -181,30 +181,12 @@ func LLMProxyWrapperForProvider(providerName string, promptText string, model st
 		return "", fmt.Errorf("returned no choices")
 	}
 
-	// Like the direct Perplexity path, append citations to the displayed output
-	// (the log entry below keeps the raw content, matching PerplexityWrapper).
+	// Like the direct Perplexity path, append citations to the displayed output.
 	// They come back only from Perplexity-backed models, whichever upstream served
 	// them (perplexity/… or e.g. openrouter/perplexity/…), so look on every response
 	content := appendCitations(c.Choices[0].Message.Content, extractCitations(c))
 
-	// Log successful model call only if logging is enabled
-	if logToJsonl {
-		logEntry := LogEntry{
-			ModelName:     c.Model,
-			TotalTokens:   int(c.Usage.TotalTokens),
-			Duration:      duration.Seconds(),
-			StopReason:    c.Choices[0].FinishReason,
-			PromptText:    promptText,
-			ModelResponse: c.Choices[0].Message.Content,
-			Timestamp:     time.Now(),
-		}
-		if err := WriteLogEntry(logEntry); err != nil {
-			// Log error but don't fail the request
-			fmt.Fprintf(os.Stderr, "Failed to write log entry: %v\n", err)
-		}
-	}
-
-	if quietMode {
+	if raw {
 		return content, nil
 	}
 

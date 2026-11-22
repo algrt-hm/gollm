@@ -18,7 +18,7 @@ func TestLLMProxyWrapperForProvider(t *testing.T) {
 	}
 
 	t.Run("mock_response_contains_expected_content", func(t *testing.T) {
-		result, err := LLMProxyWrapperForProvider("ChatGPT", "Mock prompt", "openai/gpt-5.4", true, false, true)
+		result, err := LLMProxyWrapperForProvider("ChatGPT", "Mock prompt", "openai/gpt-5.4", true, true)
 		if err != nil {
 			t.Fatalf("Expected no error, got %v", err)
 		}
@@ -28,7 +28,7 @@ func TestLLMProxyWrapperForProvider(t *testing.T) {
 	})
 
 	t.Run("mock_response_has_provider_header_in_normal_mode", func(t *testing.T) {
-		result, err := LLMProxyWrapperForProvider("ChatGPT", "Mock prompt", "openai/gpt-5.4", true, false, false)
+		result, err := LLMProxyWrapperForProvider("ChatGPT", "Mock prompt", "openai/gpt-5.4", true, false)
 		if err != nil {
 			t.Fatalf("Expected no error, got %v", err)
 		}
@@ -110,7 +110,7 @@ func TestGetLLMProxyURL(t *testing.T) {
 
 func TestLLMProxyFlagParsing(t *testing.T) {
 	t.Run("x_flag_sets_bypassLLMProxy", func(t *testing.T) {
-		argv := []string{"-x", "hello"}
+		argv := []string{"gollm", "-x", "hello"}
 		ret, err := handleOpts(argv, len(argv))
 		if err != nil {
 			t.Errorf("Expected no error, got %v", err)
@@ -140,7 +140,7 @@ func TestLLMProxyFlagParsing(t *testing.T) {
 
 	t.Run("x_flag_interactive_mode_auto_selects_provider", func(t *testing.T) {
 		// -i -x should auto-select a provider (-x is a bypass flag, not a provider itself)
-		argv := []string{"-i", "-x"}
+		argv := []string{"gollm", "-i", "-x"}
 		ret, err := handleOpts(argv, len(argv))
 		if err != nil {
 			t.Errorf("Expected no error, got %v", err)
@@ -160,7 +160,7 @@ func TestLLMProxyFlagParsing(t *testing.T) {
 
 	t.Run("x_with_model_interactive_is_valid", func(t *testing.T) {
 		// -i -x -c should work: ChatGPT with proxy bypassed
-		argv := []string{"-i", "-x", "-c"}
+		argv := []string{"gollm", "-i", "-x", "-c"}
 		ret, err := handleOpts(argv, len(argv))
 		if err != nil {
 			t.Errorf("Expected no error, got %v", err)
@@ -178,7 +178,7 @@ func TestLLMProxyFlagParsing(t *testing.T) {
 
 	t.Run("x_flag_is_bypass_not_model", func(t *testing.T) {
 		// -x alone should use all 5 default models (with proxy bypassed)
-		argv := []string{"-x", "hello"}
+		argv := []string{"gollm", "-x", "hello"}
 		ret, err := handleOpts(argv, len(argv))
 		if err != nil {
 			t.Errorf("Expected no error, got %v", err)

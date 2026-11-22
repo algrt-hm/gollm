@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"fmt"
-	"os"
 	"sort"
 	"strings"
 	"time"
@@ -130,7 +129,7 @@ func chatGPTChat(history []ChatMessage, userInput string, model string) (string,
 	return chatCompletion.Choices[0].Message.Content, nil
 }
 
-func ChatGPTWrapper(promptText string, mock bool, logToJsonl bool, quietMode bool) (string, error) {
+func ChatGPTWrapper(promptText string, mock bool, raw bool) (string, error) {
 	fromTime := time.Now()
 
 	c, err := ChatGPTLowerWrapper(promptText, mock)
@@ -164,24 +163,7 @@ func ChatGPTWrapper(promptText string, mock bool, logToJsonl bool, quietMode boo
 		}
 	}
 
-	// Log successful model call only if logging is enabled
-	if logToJsonl {
-		logEntry := LogEntry{
-			ModelName:     c.Model,
-			TotalTokens:   int(c.Usage.TotalTokens),
-			Duration:      duration.Seconds(),
-			StopReason:    finishReason,
-			PromptText:    promptText,
-			ModelResponse: contentBuilder.String(),
-			Timestamp:     time.Now(),
-		}
-		if err := WriteLogEntry(logEntry); err != nil {
-			// Log error but don't fail the request
-			fmt.Fprintf(os.Stderr, "Failed to write log entry: %v\n", err)
-		}
-	}
-
-	if quietMode {
+	if raw {
 		return contentBuilder.String(), nil
 	}
 

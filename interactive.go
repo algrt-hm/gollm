@@ -846,6 +846,7 @@ func InteractiveSession(o optionsStruct) {
 	// and a pass-through model needs the proxy whatever the caller checked
 	applyModelOverrides(o)
 	requireProxyForPassthrough(o)
+	requireKeyForDefaultedProvider(o)
 
 	var provider Provider
 	var currentModel string

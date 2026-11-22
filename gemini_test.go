@@ -10,9 +10,9 @@ func TestGeminiWrapper(t *testing.T) {
 		t.Cleanup(func() { RenderWithGlamourPtr = RenderWithGlamour })
 		RenderWithGlamourPtr = func(s string) {}
 	}
-	quietMode = false
+	rawMode = false
 
-	output, err := GeminiWrapper("Mock prompt", true, false, false)
+	output, err := GeminiWrapper("Mock prompt", true, false)
 	if err != nil {
 		t.Fatalf("Expected no error, got %v", err)
 	}
@@ -24,15 +24,15 @@ func TestGeminiWrapper(t *testing.T) {
 	}
 }
 
-func TestGeminiWrapperQuietMode(t *testing.T) {
-	output, err := GeminiWrapper("Mock prompt", true, false, true)
+func TestGeminiWrapperRawMode(t *testing.T) {
+	output, err := GeminiWrapper("Mock prompt", true, true)
 	if err != nil {
 		t.Fatalf("Expected no error, got %v", err)
 	}
 	if strings.Contains(output, "# Gemini") {
-		t.Errorf("Quiet mode should not contain header, got: %s", output)
+		t.Errorf("Raw mode should not contain header, got: %s", output)
 	}
 	if output == "" {
-		t.Error("Expected non-empty response in quiet mode")
+		t.Error("Expected non-empty response in raw mode")
 	}
 }

@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"fmt"
-	"os"
 	"strings"
 	"time"
 
@@ -45,7 +44,7 @@ func ListAnthropicModels() string {
 		if model.DisplayName != "" {
 			builder.WriteString(fmt.Sprintf(" (%s)", model.DisplayName))
 		}
-		if model.CreatedAt.IsZero() == false {
+		if !model.CreatedAt.IsZero() {
 			builder.WriteString(fmt.Sprintf(", Created: %s", model.CreatedAt.Format("2006-01-02")))
 		}
 		builder.WriteString("\n")
@@ -175,7 +174,7 @@ func claudeChat(history []ChatMessage, userInput string, model string) (string, 
 }
 
 // ClaudeWrapper is the top-level function for Claude
-func ClaudeWrapper(promptText string, mock bool, logToJsonl bool, quietMode bool) (string, error) {
+func ClaudeWrapper(promptText string, mock bool, raw bool) (string, error) {
 	fromTime := time.Now()
 
 	r, err := ClaudeLowerWrapper(promptText, mock)
@@ -187,24 +186,7 @@ func ClaudeWrapper(promptText string, mock bool, logToJsonl bool, quietMode bool
 
 	totalTokens := r.InputTokens + r.OutputTokens
 
-	// Log successful model call only if logging is enabled
-	if logToJsonl {
-		logEntry := LogEntry{
-			ModelName:     r.Model,
-			TotalTokens:   int(totalTokens),
-			Duration:      duration.Seconds(),
-			StopReason:    r.StopReason,
-			PromptText:    promptText,
-			ModelResponse: r.Content,
-			Timestamp:     time.Now(),
-		}
-		if err := WriteLogEntry(logEntry); err != nil {
-			// Log error but don't fail the request
-			fmt.Fprintf(os.Stderr, "Failed to write log entry: %v\n", err)
-		}
-	}
-
-	if quietMode {
+	if raw {
 		return r.Content, nil
 	}
 

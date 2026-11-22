@@ -64,7 +64,7 @@ Once in interactive mode, you can use these commands:
 | `/cite` | Toggle citation display in Perplexity responses (on by default) |
 | `/save` | Save conversation to a markdown file (prompts for filename) |
 
-Note: Interactive mode requires a single model and disables logging. A spinner is shown while waiting for model responses.
+Note: Interactive mode requires a single model. A spinner is shown while waiting for model responses.
 
 ## Building / downloading
 
@@ -103,7 +103,7 @@ cat my_document.txt | gollm "Summarize this text"
 By way of a more advanced example:
 
 ```sh
-(printf "Please generate a commit message based on this diff\n\n---\n\n"; git status -v) | gollm -q -c
+(printf "Please generate a commit message based on this diff\n\n---\n\n"; git status -v) | gollm -r -c
 ```
 
 (Note: You'll need to set it up first, which involves getting API keys from the AI providers.)
@@ -125,7 +125,7 @@ f-commit-pls () {
         (
                 printf "Please generate a commit message based on this diff. The format should be a single sentence followed by more detail in bullet points. Please do not use markdown apart from bullet points. Please do not use any formatting except backticks and bullet points which are fine. The end of a bullet point should not have a full-stop (period) at the end. The end of the title of the commit should not have a full-stop (period) at the end.\n\n---\n\n"
                 git status -v
-        ) | gollm -l -q -c
+        ) | gollm -r -c
 }
 ```
 
@@ -143,10 +143,7 @@ options:
 -lc	list OpenAI models
 -la	list Anthropic models
 -t	test API keys (shown masked, last four characters only)
--l	enable logging (disabled automatically when routing through LLM Proxy)
-	logs model interactions to ~/gollm_logs.jsonl
--q	quiet mode: turns off logging and all non-essential output
--rl	[index]	show the log index, or if an index is provided, show the LLM response
+-r	raw mode: print only the response, as plain unrendered markdown (for scripts and pipes; one model, auto-selected like -i)
 
 model:
 -c	use ChatGPT
@@ -201,24 +198,6 @@ Default models:
 - Claude: claude-opus-5-5
 - DeepSeek: deepseek-v4-pro
 ```
-
-## Logging
-
-When you use the `-l` flag, gollm will log all model interactions to a file called `gollm_logs.jsonl` in your home directory. Each log entry contains:
-
-- Model name
-- Total tokens used
-- Duration of the request
-- Stop reason
-- Prompt text
-- Model response
-- Timestamp
-
-Logging is automatically disabled when requests are routed through LLM Proxy. If the proxy is unreachable (or bypassed with `-x`), logging remains active.
-
-This can be useful for: tracking your API usage, analysing model performance etc.
-
-The logs are stored in JSONL format (one JSON object per line), making them easy to process with tools like `jq` or import into data analysis tools. SQLite would have been another option but this would make cross-compilation more difficult.
 
 ## More bits
 

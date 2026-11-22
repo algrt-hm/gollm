@@ -10,9 +10,9 @@ func TestCerebrasWrapper(t *testing.T) {
 		t.Cleanup(func() { RenderWithGlamourPtr = RenderWithGlamour })
 		RenderWithGlamourPtr = func(s string) {}
 	}
-	quietMode = false
+	rawMode = false
 
-	output, err := CerebrasWrapper("Mock prompt", true, false, false)
+	output, err := CerebrasWrapper("Mock prompt", true, false)
 	if err != nil {
 		t.Fatalf("Expected no error, got %v", err)
 	}
@@ -27,15 +27,15 @@ func TestCerebrasWrapper(t *testing.T) {
 	}
 }
 
-func TestCerebrasWrapperQuietMode(t *testing.T) {
-	output, err := CerebrasWrapper("Mock prompt", true, false, true)
+func TestCerebrasWrapperRawMode(t *testing.T) {
+	output, err := CerebrasWrapper("Mock prompt", true, true)
 	if err != nil {
 		t.Fatalf("Expected no error, got %v", err)
 	}
 	if strings.Contains(output, "# Cerebras") {
-		t.Errorf("Quiet mode should not contain header, got: %s", output)
+		t.Errorf("Raw mode should not contain header, got: %s", output)
 	}
 	if !strings.Contains(output, "mocked Cerebras response") {
-		t.Errorf("Expected mock content in quiet mode, got: %s", output)
+		t.Errorf("Expected mock content in raw mode, got: %s", output)
 	}
 }

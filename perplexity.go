@@ -93,32 +93,38 @@ func ParsePerplexityResponse(result string) (ModelResponse, error) {
 	}, nil
 }
 
-func FmtModelResponse(response ModelResponse, duration time.Duration, quietMode bool) string {
+func FmtModelResponse(response ModelResponse, duration time.Duration, raw bool) string {
 	var out string
 
-	if !quietMode {
+	if !raw {
 		out += fmt.Sprintf("Model: %s, %d tokens used, finished due to: %s, duration: %.3f seconds\n", response.Model, response.TotalTokens, response.FinishReason, duration.Seconds())
 	}
 
-	// Replace e.g. [1] with [^1] in response.Content using a regex
-	re := regexp.MustCompile(`\[(\d+)\]`)
-	formattedContent := re.ReplaceAllString(response.Content, "[^$1]")
+	// Citations, when there are any (as appendCitations does): a bare "Citations:"
+	// heading is noise, and in raw mode it would be glued onto "only the response"
+	if len(response.Citations) == 0 {
+		out += fmt.Sprintf("\n%s\n", response.Content)
+	} else {
+		// Replace e.g. [1] with [^1] in response.Content using a regex
+		re := regexp.MustCompile(`\[(\d+)\]`)
+		formattedContent := re.ReplaceAllString(response.Content, "[^$1]")
 
-	out += fmt.Sprintf("\n%s\n\n", formattedContent)
+		out += fmt.Sprintf("\n%s\n\n", formattedContent)
 
-	// Markdown citations
-	for idx, citation := range response.Citations {
-		out += fmt.Sprintf("[^%d]: %s\n", idx+1, citation)
+		// Markdown citations
+		for idx, citation := range response.Citations {
+			out += fmt.Sprintf("[^%d]: %s\n", idx+1, citation)
+		}
+
+		out += "\n\nCitations:\n\n"
+
+		// Non-markdown citations
+		for idx, citation := range response.Citations {
+			out += fmt.Sprintf("%d. %s\n", idx+1, citation)
+		}
 	}
 
-	out += "\n\nCitations:\n\n"
-
-	// Non-markdown citations
-	for idx, citation := range response.Citations {
-		out += fmt.Sprintf("%d. %s\n", idx+1, citation)
-	}
-
-	if quietMode {
+	if raw {
 		return out + "\n"
 	} // implied else
 
@@ -240,7 +246,7 @@ func perplexityChat(history []ChatMessage, userInput string, model string, showC
 	var messages []Message
 	messages = append(messages, Message{Role: "system", Content: "Be precise and concise."})
 	for _, msg := range history {
-		messages = append(messages, Message{Role: msg.Role, Content: msg.Content})
+		messages = append(messages, Message(msg))
 	}
 	messages = append(messages, Message{Role: "user", Content: userInput})
 
@@ -334,7 +340,7 @@ func appendCitations(content string, citations []string) string {
 	return content
 }
 
-func PerplexityWrapper(promptText string, mock bool, logToJsonl bool, quietMode bool) (string, error) {
+func PerplexityWrapper(promptText string, mock bool, raw bool) (string, error) {
 	result, duration, err := CallPerplexityAPI(promptText, mock)
 	if err != nil {
 		return "", err
@@ -345,22 +351,5 @@ func PerplexityWrapper(promptText string, mock bool, logToJsonl bool, quietMode 
 		return "", err
 	}
 
-	// Log successful model call only if logging is enabled
-	if logToJsonl {
-		logEntry := LogEntry{
-			ModelName:     modelResponse.Model,
-			TotalTokens:   modelResponse.TotalTokens,
-			Duration:      duration.Seconds(),
-			StopReason:    modelResponse.FinishReason,
-			PromptText:    promptText,
-			ModelResponse: modelResponse.Content,
-			Timestamp:     time.Now(),
-		}
-		if err := WriteLogEntry(logEntry); err != nil {
-			// Log error but don't fail the request
-			fmt.Fprintf(os.Stderr, "Failed to write log entry: %v\n", err)
-		}
-	}
-
-	return FmtModelResponse(modelResponse, duration, quietMode), nil
+	return FmtModelResponse(modelResponse, duration, raw), nil
 }

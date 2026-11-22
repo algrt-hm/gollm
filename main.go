@@ -41,14 +41,13 @@ type optionsStruct struct {
 	// sent as given to LLM Proxy, so they need the proxy
 	passthroughModels []string
 	modelsImplied     bool // true when no model flags were given and all providers defaulted on
+	// true when -i or -r was given with no model flag, so the one provider was picked by
+	// GetPreferredProvider (the first with an API key) rather than named by the caller
+	providerDefaulted bool
 	bypassLLMProxy    bool
 	useLLMProxy       bool
-	logToJsonl        bool
-	quietMode         bool
+	rawMode           bool
 	interactive       bool
-
-	readLog    bool
-	readLogIdx int
 
 	printUsage          bool
 	printVersion        bool
@@ -73,17 +72,13 @@ const deepseekApiKey = "DEEPSEEK_API_KEY"
 // ... can be nice in development to turn this off for the full output in tests
 const testingSuppressOutput = true
 
-// if quiet mode is enabled:
-// - we turn off logging
-// - we can use raw print not glamour
-// - we don't need headers or footers
-var quietMode bool = false
-
-var logPath string
+// if raw mode is enabled:
+// - markdown is printed as-is rather than rendered with glamour
+// - we don't need headers, footers or status lines
+var rawMode bool = false
 
 // version is set at build time via -ldflags "-X main.version=..."
 var version = "dev"
-var logPathToPrint string
 var outputRenderMu sync.Mutex
 
 // So we can point this to a noop for testing
@@ -129,20 +124,18 @@ func isConnectedToInternet() bool {
 }
 
 func Print(s string) (int, error) {
-	// not quietMode is the default case
-	if !quietMode {
+	// not rawMode is the default case
+	if !rawMode {
 		return fmt.Println(s)
 	}
 	return 0, nil
 }
 
+// Render prints markdown: rendered by glamour, or as-is in rawMode. Both cases
+// live in RenderWithGlamour, so raw output gets one trailing-newline rule
+// whichever provider produced it (and the test-time no-op pointer covers both)
 func Render(s string) {
-	// not quietMode is the default case
-	if !quietMode {
-		RenderWithGlamourPtr(s)
-	} else {
-		fmt.Println(s)
-	}
+	RenderWithGlamourPtr(s)
 }
 
 // printAndRenderAtomically ensures one provider's status and rendered output
@@ -314,6 +307,16 @@ var glamourStyleOption = sync.OnceValue(func() glamour.TermRendererOption {
 })
 
 func RenderWithGlamour(text string) {
+	if rawMode {
+		// keep the trailing newline glamour would have given us
+		if strings.HasSuffix(text, "\n") {
+			fmt.Print(text)
+		} else {
+			fmt.Println(text)
+		}
+		return
+	}
+
 	// Use Glamour for rendering
 	renderer, err := glamour.NewTermRenderer(glamourStyleOption(), glamour.WithWordWrap(0))
 
@@ -353,9 +356,7 @@ func fmtDefaultModels() string {
 // PrintUsage returns the help text. The "export ..." examples are shown only for
 // environment variables that are not already set (whoever set them knows how);
 // includeAllKeys shows every one regardless, which is how the README's copy is made.
-func PrintUsage(connectedToInternet bool, logPathDisplay string, includeAllKeys bool) string {
-	// The logging path is dynamic
-
+func PrintUsage(connectedToInternet bool, includeAllKeys bool) string {
 	usageFmt := `%s [options] [model]
 
 options:
@@ -367,10 +368,7 @@ options:
 -lc	list OpenAI models
 -la	list Anthropic models
 -t	test API keys (shown masked, last four characters only)
--l	enable logging (disabled automatically when routing through LLM Proxy)
-	logs model interactions to %s
--q	quiet mode: turns off logging and all non-essential output
--rl	[index]	show the log index, or if an index is provided, show the LLM response
+-r	raw mode: print only the response, as plain unrendered markdown (for scripts and pipes; one model, auto-selected like -i)
 
 model:
 -c	use ChatGPT
@@ -383,7 +381,7 @@ model:
 	(providers: openai or chatgpt, anthropic or claude, gemini, cerebras, perplexity, deepseek;
 	any other, e.g. openrouter/openai/gpt-4o, goes through LLM Proxy as given)
 `
-	usage := fmt.Sprintf(usageFmt, "gollm", logPathDisplay)
+	usage := fmt.Sprintf(usageFmt, "gollm")
 
 	// Examples of how to set each environment variable, in display order
 	envExamples := []struct {
@@ -507,6 +505,7 @@ func callModels(o optionsStruct) {
 	// and pass-through models need the proxy whatever the caller checked
 	applyModelOverrides(o)
 	requireProxyForPassthrough(o)
+	requireKeyForDefaultedProvider(o)
 
 	// When no models were explicitly requested we default to all providers;
 	// skip any without an API key rather than exiting (the proxy handles auth itself)
@@ -544,7 +543,7 @@ func callModels(o optionsStruct) {
 		}
 
 		if !(o.useChatGPT || o.useGemini || o.usePerplexity || o.useCerebras || o.useClaude || o.useDeepseek) {
-			Fatalf("No API keys set — set at least one of the environment variables listed in gollm -h")
+			Fatalf("%s", noAPIKeysMessage)
 		}
 	}
 
@@ -567,11 +566,6 @@ func callModels(o optionsStruct) {
 		} else {
 			Print("Using " + outS)
 		}
-	}
-
-	// Let the user know if we're logging
-	if !o.quietMode && o.logToJsonl {
-		Print("Logging to " + logPathToPrint)
 	}
 
 	// Check we have API keys as required (skip when using proxy — proxy handles auth)
@@ -613,10 +607,10 @@ func callModels(o optionsStruct) {
 			var err error
 			if o.useLLMProxy {
 				statusLine = "Hitting Perplexity API (via proxy) ..."
-				output, err = LLMProxyWrapperForProvider("Perplexity", o.promptText, proxyModelName(ProviderPerplexity, DefaultModels.Perplexity), false, o.logToJsonl, o.quietMode)
+				output, err = LLMProxyWrapperForProvider("Perplexity", o.promptText, proxyModelName(ProviderPerplexity, DefaultModels.Perplexity), false, o.rawMode)
 			} else {
 				statusLine = "Hitting Perplexity API ..."
-				output, err = PerplexityWrapper(o.promptText, false, o.logToJsonl, o.quietMode)
+				output, err = PerplexityWrapper(o.promptText, false, o.rawMode)
 			}
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "Perplexity failed: %v\n", err)
@@ -635,10 +629,10 @@ func callModels(o optionsStruct) {
 			var err error
 			if o.useLLMProxy {
 				statusLine = "Hitting ChatGPT API (via proxy) ..."
-				output, err = LLMProxyWrapperForProvider("ChatGPT", o.promptText, proxyModelName(ProviderChatGPT, string(DefaultModels.ChatGPT)), false, o.logToJsonl, o.quietMode)
+				output, err = LLMProxyWrapperForProvider("ChatGPT", o.promptText, proxyModelName(ProviderChatGPT, string(DefaultModels.ChatGPT)), false, o.rawMode)
 			} else {
 				statusLine = "Hitting ChatGPT API ..."
-				output, err = ChatGPTWrapper(o.promptText, false, o.logToJsonl, o.quietMode)
+				output, err = ChatGPTWrapper(o.promptText, false, o.rawMode)
 			}
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "ChatGPT failed: %v\n", err)
@@ -657,10 +651,10 @@ func callModels(o optionsStruct) {
 			var err error
 			if o.useLLMProxy {
 				statusLine = "Hitting Gemini API (via proxy) ..."
-				output, err = LLMProxyWrapperForProvider("Gemini", o.promptText, proxyModelName(ProviderGemini, DefaultModels.Gemini), false, o.logToJsonl, o.quietMode)
+				output, err = LLMProxyWrapperForProvider("Gemini", o.promptText, proxyModelName(ProviderGemini, DefaultModels.Gemini), false, o.rawMode)
 			} else {
 				statusLine = "Hitting Gemini API ..."
-				output, err = GeminiWrapper(o.promptText, false, o.logToJsonl, o.quietMode)
+				output, err = GeminiWrapper(o.promptText, false, o.rawMode)
 			}
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "Gemini failed: %v\n", err)
@@ -679,10 +673,10 @@ func callModels(o optionsStruct) {
 			var err error
 			if o.useLLMProxy {
 				statusLine = "Hitting Cerebras API (via proxy) ..."
-				output, err = LLMProxyWrapperForProvider("Cerebras", o.promptText, proxyModelName(ProviderCerebras, DefaultModels.Cerebras), false, o.logToJsonl, o.quietMode)
+				output, err = LLMProxyWrapperForProvider("Cerebras", o.promptText, proxyModelName(ProviderCerebras, DefaultModels.Cerebras), false, o.rawMode)
 			} else {
 				statusLine = "Hitting Cerebras API ..."
-				output, err = CerebrasWrapper(o.promptText, false, o.logToJsonl, o.quietMode)
+				output, err = CerebrasWrapper(o.promptText, false, o.rawMode)
 			}
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "Cerebras failed: %v\n", err)
@@ -701,10 +695,10 @@ func callModels(o optionsStruct) {
 			var err error
 			if o.useLLMProxy {
 				statusLine = "Hitting Claude API (via proxy) ..."
-				output, err = LLMProxyWrapperForProvider("Claude", o.promptText, proxyModelName(ProviderClaude, DefaultModels.Claude), false, o.logToJsonl, o.quietMode)
+				output, err = LLMProxyWrapperForProvider("Claude", o.promptText, proxyModelName(ProviderClaude, DefaultModels.Claude), false, o.rawMode)
 			} else {
 				statusLine = "Hitting Claude API ..."
-				output, err = ClaudeWrapper(o.promptText, false, o.logToJsonl, o.quietMode)
+				output, err = ClaudeWrapper(o.promptText, false, o.rawMode)
 			}
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "Claude failed: %v\n", err)
@@ -723,10 +717,10 @@ func callModels(o optionsStruct) {
 			var err error
 			if o.useLLMProxy {
 				statusLine = "Hitting DeepSeek API (via proxy) ..."
-				output, err = LLMProxyWrapperForProvider("DeepSeek", o.promptText, proxyModelName(ProviderDeepseek, DefaultModels.Deepseek), false, o.logToJsonl, o.quietMode)
+				output, err = LLMProxyWrapperForProvider("DeepSeek", o.promptText, proxyModelName(ProviderDeepseek, DefaultModels.Deepseek), false, o.rawMode)
 			} else {
 				statusLine = "Hitting DeepSeek API ..."
-				output, err = DeepseekWrapper(o.promptText, false, o.logToJsonl, o.quietMode)
+				output, err = DeepseekWrapper(o.promptText, false, o.rawMode)
 			}
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "DeepSeek failed: %v\n", err)
@@ -743,7 +737,7 @@ func callModels(o optionsStruct) {
 		go func(model string) {
 			defer wg.Done()
 			statusLine := "Hitting " + model + " (via proxy) ..."
-			output, err := LLMProxyWrapperForProvider(string(passthroughProvider(model)), o.promptText, model, false, o.logToJsonl, o.quietMode)
+			output, err := LLMProxyWrapperForProvider(string(passthroughProvider(model)), o.promptText, model, false, o.rawMode)
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "%s failed: %v\n", model, err)
 				return
@@ -755,31 +749,17 @@ func callModels(o optionsStruct) {
 	// Wait here ensures main doesn't exit before goroutines finish
 	wg.Wait()
 
-	if !o.quietMode {
+	if !o.rawMode {
 		RenderWithGlamour("# Done\n")
-	} else {
-		fmt.Fprintf(os.Stderr, "\n(Not logged as quiet mode activated)\n")
 	}
 }
 
 func core(o optionsStruct) {
-	// Run any of the single option bits
-
-	// Interactive mode
-	if o.interactive {
-		InteractiveSession(o)
-		os.Exit(0)
-	}
-
-	// ReadLogIdx
-	if o.readLog {
-		ReadLogIdx(o.readLogIdx)
-		os.Exit(0)
-	}
+	// Run any of the single option bits first: `gollm -i -h` asks for help, not a chat
 
 	// PrintUsage
 	if o.printUsage {
-		fmt.Println(PrintUsage(isConnectedToInternet(), logPathToPrint, false))
+		fmt.Println(PrintUsage(isConnectedToInternet(), false))
 		os.Exit(0)
 	}
 
@@ -807,6 +787,12 @@ func core(o optionsStruct) {
 		os.Exit(0)
 	}
 
+	// Interactive mode
+	if o.interactive {
+		InteractiveSession(o)
+		os.Exit(0)
+	}
+
 	// strip of any whitespace before getting length
 	o.promptText = strings.TrimSpace(o.promptText)
 	n := len([]rune(o.promptText))
@@ -819,13 +805,6 @@ func core(o optionsStruct) {
 	callModels(o)
 }
 
-func init() {
-	logPath = getLogPath()
-
-	// For tidiness we replace $HOME with ~ in logPath
-	logPathToPrint = strings.Replace(logPath, getHomeDir(), "~", 1)
-}
-
 func main() {
 	// handle args
 	argc := len(os.Args)
@@ -833,7 +812,7 @@ func main() {
 
 	// No arguments provided — show usage
 	if argc <= 1 {
-		fmt.Println(PrintUsage(isConnectedToInternet(), logPathToPrint, false))
+		fmt.Println(PrintUsage(isConnectedToInternet(), false))
 		os.Exit(0)
 	}
 
@@ -848,8 +827,8 @@ func main() {
 		os.Exit(0)
 	}
 
-	// various bits of functionality use the quietMode global so we update this here
-	quietMode = opts.quietMode
+	// various bits of functionality use the rawMode global so we update this here
+	rawMode = opts.rawMode
 
 	// Proxy is on by default when LLM_PROXY_URL is set; -x bypasses it
 	if opts.bypassLLMProxy {
@@ -859,10 +838,6 @@ func main() {
 		if CheckLLMProxyHealth() {
 			opts.useLLMProxy = true
 			fmt.Fprintf(os.Stderr, "LLM Proxy detected at %s, routing through proxy.\n", getLLMProxyURL())
-			if opts.logToJsonl {
-				opts.logToJsonl = false
-				fmt.Fprintf(os.Stderr, "Logging disabled while using LLM Proxy.\n")
-			}
 		} else {
 			fmt.Fprintf(os.Stderr, "LLM Proxy at %s is unreachable, falling back to direct API calls.\n", getLLMProxyURL())
 		}

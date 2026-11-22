@@ -13,7 +13,7 @@ test_api() {
     local flag="$2"
 
     echo -n "Testing $name... "
-    output=$("$GOLLM" -q "$flag" "$PROMPT" 2>&1)
+    output=$("$GOLLM" -r "$flag" "$PROMPT" 2>&1)
     if echo "$output" | grep -qi "ok"; then
         echo "PASS"
         return 0

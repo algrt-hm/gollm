@@ -10,9 +10,9 @@ func TestDeepseekWrapper(t *testing.T) {
 		t.Cleanup(func() { RenderWithGlamourPtr = RenderWithGlamour })
 		RenderWithGlamourPtr = func(s string) {}
 	}
-	quietMode = false
+	rawMode = false
 
-	output, err := DeepseekWrapper("Mock prompt", true, false, false)
+	output, err := DeepseekWrapper("Mock prompt", true, false)
 	if err != nil {
 		t.Fatalf("Expected no error, got %v", err)
 	}
@@ -27,15 +27,15 @@ func TestDeepseekWrapper(t *testing.T) {
 	}
 }
 
-func TestDeepseekWrapperQuietMode(t *testing.T) {
-	output, err := DeepseekWrapper("Mock prompt", true, false, true)
+func TestDeepseekWrapperRawMode(t *testing.T) {
+	output, err := DeepseekWrapper("Mock prompt", true, true)
 	if err != nil {
 		t.Fatalf("Expected no error, got %v", err)
 	}
 	if strings.Contains(output, "# DeepSeek") {
-		t.Errorf("Quiet mode should not contain header, got: %s", output)
+		t.Errorf("Raw mode should not contain header, got: %s", output)
 	}
 	if !strings.Contains(output, "mocked DeepSeek response") {
-		t.Errorf("Expected mock content in quiet mode, got: %s", output)
+		t.Errorf("Expected mock content in raw mode, got: %s", output)
 	}
 }

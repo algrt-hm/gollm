@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestPerplexityWrapper(t *testing.T) {
@@ -14,9 +15,9 @@ func TestPerplexityWrapper(t *testing.T) {
 		t.Cleanup(func() { RenderWithGlamourPtr = RenderWithGlamour })
 		RenderWithGlamourPtr = func(s string) {}
 	}
-	quietMode = false
+	rawMode = false
 
-	output, err := PerplexityWrapper("Please tell me about Perplexity", true, false, false)
+	output, err := PerplexityWrapper("Please tell me about Perplexity", true, false)
 	if err != nil {
 		t.Fatalf("Expected no error, got %v", err)
 	}
@@ -31,16 +32,42 @@ func TestPerplexityWrapper(t *testing.T) {
 	}
 }
 
-func TestPerplexityWrapperQuietMode(t *testing.T) {
-	output, err := PerplexityWrapper("Please tell me about Perplexity", true, false, true)
+func TestPerplexityWrapperRawMode(t *testing.T) {
+	output, err := PerplexityWrapper("Please tell me about Perplexity", true, true)
 	if err != nil {
 		t.Fatalf("Expected no error, got %v", err)
 	}
 	if strings.Contains(output, "# Perplexity") {
-		t.Errorf("Quiet mode should not contain header, got: %s", output)
+		t.Errorf("Raw mode should not contain header, got: %s", output)
 	}
 	if !strings.Contains(output, "Citations:") {
-		t.Errorf("Expected citations even in quiet mode, got: %s", output)
+		t.Errorf("Expected citations even in raw mode, got: %s", output)
+	}
+}
+
+// A response with no citations gets no "Citations:" heading and no footnote
+// rewriting, in either mode: in raw mode a bare heading would be glued onto
+// what is meant to be only the response
+func TestFmtModelResponseNoCitations(t *testing.T) {
+	none := ModelResponse{Model: "sonar", Content: "Hello [1]", FinishReason: "stop"}
+	for _, raw := range []bool{false, true} {
+		out := FmtModelResponse(none, time.Second, raw)
+		if strings.Contains(out, "Citations:") {
+			t.Errorf("raw=%v: no citations, but output has a Citations heading: %q", raw, out)
+		}
+		if !strings.Contains(out, "Hello [1]") {
+			t.Errorf("raw=%v: content changed without citations to point at: %q", raw, out)
+		}
+	}
+	if out := FmtModelResponse(none, time.Second, true); out != "\nHello [1]\n\n" {
+		t.Errorf("raw output without citations = %q, want %q", out, "\nHello [1]\n\n")
+	}
+
+	some := none
+	some.Citations = []string{"https://go.dev/"}
+	out := FmtModelResponse(some, time.Second, true)
+	if !strings.Contains(out, "Citations:") || !strings.Contains(out, "[^1]: https://go.dev/") || !strings.Contains(out, "Hello [^1]") {
+		t.Errorf("with a citation, expected the footnote, its definition and the Citations list, got %q", out)
 	}
 }
 

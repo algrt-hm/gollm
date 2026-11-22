@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"fmt"
-	"os"
 	"time"
 
 	"github.com/openai/openai-go/v2"
@@ -100,7 +99,7 @@ func cerebrasChat(history []ChatMessage, userInput string, model string) (string
 }
 
 // CerebrasWrapper is the top-level function for Cerebras
-func CerebrasWrapper(promptText string, mock bool, logToJsonl bool, quietMode bool) (string, error) {
+func CerebrasWrapper(promptText string, mock bool, raw bool) (string, error) {
 	fromTime := time.Now()
 
 	c, err := CerebrasLowerWrapper(promptText, mock)
@@ -114,24 +113,7 @@ func CerebrasWrapper(promptText string, mock bool, logToJsonl bool, quietMode bo
 		return "", fmt.Errorf("response contained no choices")
 	}
 
-	// Log successful model call only if logging is enabled
-	if logToJsonl {
-		logEntry := LogEntry{
-			ModelName:     c.Model,
-			TotalTokens:   int(c.Usage.TotalTokens),
-			Duration:      duration.Seconds(),
-			StopReason:    c.Choices[0].FinishReason,
-			PromptText:    promptText,
-			ModelResponse: c.Choices[0].Message.Content,
-			Timestamp:     time.Now(),
-		}
-		if err := WriteLogEntry(logEntry); err != nil {
-			// Log error but don't fail the request
-			fmt.Fprintf(os.Stderr, "Failed to write log entry: %v\n", err)
-		}
-	}
-
-	if quietMode {
+	if raw {
 		return c.Choices[0].Message.Content, nil
 	}
 
