@@ -25,14 +25,15 @@ var DefaultModels = struct {
 }{
 	Perplexity: "sonar-pro",
 	Gemini:     "models/gemini-3.1-pro-preview",
-	ChatGPT:    "gpt-5.6-sol",
+	ChatGPT:    "gpt-6.2-sol",
 	Cerebras:   cerebrasModel,
-	Claude:     "claude-opus-5",
+	Claude:     "claude-opus-5-5",
 	Deepseek:   "deepseek-v4-pro",
 }
 
 // AvailableModels lists models available for each provider in interactive mode
-// (verified against each provider's models API / docs on 2026-07-21)
+// (verified against each provider's models API / docs on 2026-07-21;
+// gpt-6.2-sol and claude-opus-5-5 confirmed on the live model lists 2026-11-22)
 var AvailableModels = struct {
 	Claude     []string
 	ChatGPT    []string
@@ -42,6 +43,7 @@ var AvailableModels = struct {
 	Deepseek   []string
 }{
 	Claude: []string{
+		"claude-opus-5-5",
 		"claude-opus-5",
 		"claude-sonnet-5",
 		"claude-sonnet-4-6",
@@ -50,6 +52,7 @@ var AvailableModels = struct {
 		"claude-haiku-4-5",
 	},
 	ChatGPT: []string{
+		"gpt-6.2-sol",
 		"gpt-5.6-sol",
 		"gpt-5.5",
 		"gpt-5.4",

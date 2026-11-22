@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -513,4 +514,47 @@ func TestSpinner(t *testing.T) {
 		// Stop without start should not panic
 		spinner.Stop()
 	})
+}
+
+func TestHandleCommandModelPassthroughProvider(t *testing.T) {
+	spec := "openrouter/openai/gpt-4o-mini"
+	state := &SessionState{Provider: Provider("openrouter"), CurrentModel: spec, Passthrough: spec, ProxyMode: true}
+	if r := handleCommand("/model", state); r.Action != ActionListModels {
+		t.Errorf("expected ActionListModels, got %v", r.Action)
+	}
+	// neither a number nor a name can pick a model: there is no list to pick from
+	for _, cmd := range []string{"/model 1", "/model gpt-4o"} {
+		r := handleCommand(cmd, state)
+		if r.Action != ActionError || !strings.Contains(r.Message, "No model list") {
+			t.Errorf("%s: expected a no-model-list error, got %v %q", cmd, r.Action, r.Message)
+		}
+		if state.CurrentModel != spec {
+			t.Errorf("%s: model should be unchanged, got %s", cmd, state.CurrentModel)
+		}
+	}
+
+	// /provider offers the built-in providers plus the pass-through one, so a switch
+	// away from it can be undone
+	back := len(AllProviders) + 1
+	if n := len(providerChoices(state)); n != back {
+		t.Fatalf("expected %d provider choices, got %d", back, n)
+	}
+	if r := handleCommand("/provider 2", state); r.Action != ActionSwitchProvider || state.Provider != AllProviders[1] || state.CurrentModel != getDefaultModel(AllProviders[1]) {
+		t.Errorf("expected a switch to %s, got %v %s %s", AllProviders[1], r.Action, state.Provider, state.CurrentModel)
+	}
+	if r := handleCommand(fmt.Sprintf("/provider %d", back), state); r.Action != ActionSwitchProvider || state.Provider != Provider("openrouter") || state.CurrentModel != spec {
+		t.Errorf("expected a switch back to the pass-through model, got %v %s %s", r.Action, state.Provider, state.CurrentModel)
+	}
+	if r := handleCommand(fmt.Sprintf("/provider %d", back+1), state); r.Action != ActionError || !strings.Contains(r.Message, fmt.Sprintf("1-%d", back)) {
+		t.Errorf("expected an invalid-number error listing 1-%d, got %v %q", back, r.Action, r.Message)
+	}
+
+	// a session that did not start on a pass-through model offers only the built-ins
+	plain := &SessionState{Provider: ProviderClaude, CurrentModel: DefaultModels.Claude, ProxyMode: true}
+	if n := len(providerChoices(plain)); n != len(AllProviders) {
+		t.Errorf("expected %d provider choices, got %d", len(AllProviders), n)
+	}
+	if r := handleCommand(fmt.Sprintf("/provider %d", back), plain); r.Action != ActionError {
+		t.Errorf("expected an error for a provider number past the built-ins, got %v", r.Action)
+	}
 }

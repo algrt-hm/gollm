@@ -524,6 +524,7 @@ type SessionState struct {
 	AmnesiaMode   bool
 	ProxyMode     bool
 	ShowCitations bool
+	Passthrough   string // the -m pass-through model the session started on, "" otherwise
 }
 
 // handleCommand processes user input and returns what action to take
@@ -572,17 +573,13 @@ func handleCommand(input string, state *SessionState) CommandResult {
 	if strings.HasPrefix(input, "/model ") {
 		parts := strings.SplitN(input, " ", 2)
 		if len(parts) == 2 {
-			numStr := strings.TrimSpace(parts[1])
-			num, err := strconv.Atoi(numStr)
-			if err != nil {
-				availableModels := getAvailableModels(state.Provider)
-				return CommandResult{
-					Action:  ActionError,
-					Message: fmt.Sprintf("*Invalid model number.* Use 1-%d", len(availableModels)),
-				}
-			}
+			// A pass-through provider has no list to pick from, whatever was typed
 			availableModels := getAvailableModels(state.Provider)
-			if num < 1 || num > len(availableModels) {
+			if len(availableModels) == 0 {
+				return CommandResult{Action: ActionError, Message: noModelListMessage(state)}
+			}
+			num, err := strconv.Atoi(strings.TrimSpace(parts[1]))
+			if err != nil || num < 1 || num > len(availableModels) {
 				return CommandResult{
 					Action:  ActionError,
 					Message: fmt.Sprintf("*Invalid model number.* Use 1-%d", len(availableModels)),
@@ -604,23 +601,27 @@ func handleCommand(input string, state *SessionState) CommandResult {
 	if strings.HasPrefix(input, "/provider ") {
 		parts := strings.SplitN(input, " ", 2)
 		if len(parts) == 2 {
-			numStr := strings.TrimSpace(parts[1])
-			num, err := strconv.Atoi(numStr)
-			if err != nil || num < 1 || num > len(AllProviders) {
+			choices := providerChoices(state)
+			num, err := strconv.Atoi(strings.TrimSpace(parts[1]))
+			if err != nil || num < 1 || num > len(choices) {
 				return CommandResult{
 					Action:  ActionError,
-					Message: fmt.Sprintf("*Invalid provider number.* Use 1-%d", len(AllProviders)),
+					Message: fmt.Sprintf("*Invalid provider number.* Use 1-%d", len(choices)),
 				}
 			}
-			newProvider := AllProviders[num-1]
-			if !state.ProxyMode && !hasAPIKey(newProvider) {
+			newProvider := choices[num-1]
+			newModel := getDefaultModel(newProvider)
+			if num > len(AllProviders) {
+				// back to the pass-through model the session started on
+				newModel = state.Passthrough
+			} else if !state.ProxyMode && !hasAPIKey(newProvider) {
 				return CommandResult{
 					Action:  ActionError,
 					Message: fmt.Sprintf("*Cannot switch to %s:* API key not set.\n\nSet the environment variable for this provider and restart.", newProvider),
 				}
 			}
 			state.Provider = newProvider
-			state.CurrentModel = getDefaultModel(newProvider)
+			state.CurrentModel = newModel
 			return CommandResult{
 				Action:        ActionSwitchProvider,
 				Message:       fmt.Sprintf("*Switched to provider:* **%s**\n*Model:* `%s`", state.Provider, state.CurrentModel),
@@ -642,6 +643,26 @@ func handleCommand(input string, state *SessionState) CommandResult {
 
 	// Not a command - will be sent to LLM
 	return CommandResult{Action: ActionNone}
+}
+
+// noModelListMessage is what /model says for a pass-through provider, which has no
+// entry in AvailableModels: the model was named with -m and goes to the proxy as given
+func noModelListMessage(state *SessionState) string {
+	msg := fmt.Sprintf("*No model list for %s:* `%s` was given with `-m` and goes to the proxy as given. Restart with another `-m` to change it, or `/provider <number>` to switch provider", state.Provider, state.CurrentModel)
+	if state.Passthrough != "" {
+		msg += " (`/provider` lists this one too, so you can come back)"
+	}
+	return msg + "."
+}
+
+// providerChoices is what /provider offers: the providers gollm has a client for and,
+// when the session started on a pass-through model, that model's provider last, so a
+// session that has switched away can return to it
+func providerChoices(state *SessionState) []Provider {
+	if state.Passthrough == "" {
+		return AllProviders
+	}
+	return append(append([]Provider{}, AllProviders...), passthroughProvider(state.Passthrough))
 }
 
 // Provider represents a chat provider
@@ -753,7 +774,7 @@ func getDefaultModel(provider Provider) string {
 // When proxyMode is true, all calls route through the LLM Proxy
 func callChat(provider Provider, history []ChatMessage, userInput string, model string, proxyMode bool, showCitations bool) (string, error) {
 	if proxyMode {
-		return llmproxyChat(history, userInput, proxyModelName(provider, model), provider, showCitations)
+		return llmproxyChat(history, userInput, proxyModelName(provider, model), showCitations)
 	}
 	switch provider {
 	case ProviderClaude:
@@ -821,31 +842,29 @@ func saveConversation(filename string, history []ChatMessage, provider Provider,
 
 // InteractiveSession runs an interactive chat session with the selected model
 func InteractiveSession(o optionsStruct) {
+	// -m models take effect here, not while parsing arguments (see applyModelOverrides),
+	// and a pass-through model needs the proxy whatever the caller checked
+	applyModelOverrides(o)
+	requireProxyForPassthrough(o)
+
 	var provider Provider
 	var currentModel string
+	// the pass-through model the session started on, if any, so /provider can return to it
+	var passthrough string
 
 	proxyMode := o.useLLMProxy
 
-	// Determine which provider to use
-	switch {
-	case o.useClaude:
-		provider = ProviderClaude
-		currentModel = DefaultModels.Claude
-	case o.useChatGPT:
-		provider = ProviderChatGPT
-		currentModel = string(DefaultModels.ChatGPT)
-	case o.useGemini:
-		provider = ProviderGemini
-		currentModel = DefaultModels.Gemini
-	case o.useCerebras:
-		provider = ProviderCerebras
-		currentModel = DefaultModels.Cerebras
-	case o.usePerplexity:
-		provider = ProviderPerplexity
-		currentModel = DefaultModels.Perplexity
-	case o.useDeepseek:
-		provider = ProviderDeepseek
-		currentModel = DefaultModels.Deepseek
+	// Determine which provider to use: a pass-through model names its own (the
+	// prefix; the whole spec is the model name the proxy wants, see proxyModelName),
+	// otherwise the first selected provider in AllProviders order
+	switch selected := o.selectedProviders(); {
+	case len(o.passthroughModels) > 0:
+		passthrough = o.passthroughModels[0]
+		currentModel = passthrough
+		provider = passthroughProvider(passthrough)
+	case len(selected) > 0:
+		provider = selected[0]
+		currentModel = getDefaultModel(provider)
 	default:
 		Fatalf("No model selected for interactive mode")
 	}
@@ -896,6 +915,7 @@ func InteractiveSession(o optionsStruct) {
 		AmnesiaMode:   amnesiaMode,
 		ProxyMode:     proxyMode,
 		ShowCitations: showCitations,
+		Passthrough:   passthrough,
 	}
 
 	for {
@@ -941,6 +961,11 @@ func InteractiveSession(o optionsStruct) {
 
 		case ActionListModels:
 			availableModels := getAvailableModels(state.Provider)
+			if len(availableModels) == 0 {
+				RenderWithGlamourPtr(noModelListMessage(state))
+				justRendered = true
+				continue
+			}
 			var sb strings.Builder
 			sb.WriteString(fmt.Sprintf("**Available %s models:**\n\n", state.Provider))
 			for i, m := range availableModels {
@@ -963,16 +988,19 @@ func InteractiveSession(o optionsStruct) {
 		case ActionListProviders:
 			var sb strings.Builder
 			sb.WriteString("**Available providers:**\n\n")
-			for i, p := range AllProviders {
+			for i, p := range providerChoices(state) {
 				marker := "  "
 				if p == state.Provider {
 					marker = "→ "
 				}
-				keyStatus := ""
-				if !state.ProxyMode && !hasAPIKey(p) {
-					keyStatus = " *(no API key)*"
+				label := string(p)
+				if i >= len(AllProviders) {
+					// the pass-through model the session started on
+					label += fmt.Sprintf(" (`%s`, via proxy)", state.Passthrough)
+				} else if !state.ProxyMode && !hasAPIKey(p) {
+					label += " *(no API key)*"
 				}
-				sb.WriteString(fmt.Sprintf("%s%d\\. %s%s\n", marker, i+1, p, keyStatus))
+				sb.WriteString(fmt.Sprintf("%s%d\\. %s\n", marker, i+1, label))
 			}
 			sb.WriteString("\nUse `/provider <number>` to switch (e.g., `/provider 2`)")
 			RenderWithGlamourPtr(sb.String())

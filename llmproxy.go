@@ -26,12 +26,15 @@ var providerProxyPrefix = map[Provider]string{
 }
 
 // proxyModelName transforms a provider + model into a proxy-prefixed model name
+// (provider/model; llm-proxy deprecated the older provider:model form). A provider
+// gollm has no prefix for (a pass-through such as openrouter) already carries its
+// prefix in the model, which is returned unchanged.
 func proxyModelName(provider Provider, model string) string {
 	prefix, ok := providerProxyPrefix[provider]
 	if !ok {
 		return model
 	}
-	return prefix + ":" + model
+	return prefix + "/" + model
 }
 
 // CheckLLMProxyHealth checks if LLM_PROXY_URL is set and the proxy is healthy.
@@ -69,7 +72,7 @@ func LLMProxyGenChatCompletionMock() *openai.ChatCompletion {
 		ID:      "llmproxy-mock-123",
 		Object:  "chat.completion",
 		Created: 1677652288,
-		Model:   "openai:gpt-5.4",
+		Model:   "openai/gpt-5.4",
 		Choices: []openai.ChatCompletionChoice{
 			{
 				Index: 0,
@@ -124,7 +127,7 @@ func extractCitations(c *openai.ChatCompletion) []string {
 }
 
 // llmproxyChat handles interactive chat with conversation history
-func llmproxyChat(history []ChatMessage, userInput string, model string, provider Provider, showCitations bool) (string, error) {
+func llmproxyChat(history []ChatMessage, userInput string, model string, showCitations bool) (string, error) {
 	client := openai.NewClient(option.WithAPIKey("not-needed"), option.WithBaseURL(getLLMProxyURL()))
 
 	// Build messages array from history
@@ -152,8 +155,11 @@ func llmproxyChat(history []ChatMessage, userInput string, model string, provide
 		return "", fmt.Errorf("no response from model")
 	}
 
+	// Citations come back only from Perplexity-backed models, whichever upstream
+	// served them (perplexity/… or e.g. openrouter/perplexity/…), so look for them
+	// on every response rather than by provider name
 	content := chatCompletion.Choices[0].Message.Content
-	if provider == ProviderPerplexity && showCitations {
+	if showCitations {
 		content = appendCitations(content, extractCitations(chatCompletion))
 	}
 
@@ -176,11 +182,10 @@ func LLMProxyWrapperForProvider(providerName string, promptText string, model st
 	}
 
 	// Like the direct Perplexity path, append citations to the displayed output
-	// (the log entry below keeps the raw content, matching PerplexityWrapper)
-	content := c.Choices[0].Message.Content
-	if providerName == "Perplexity" {
-		content = appendCitations(content, extractCitations(c))
-	}
+	// (the log entry below keeps the raw content, matching PerplexityWrapper).
+	// They come back only from Perplexity-backed models, whichever upstream served
+	// them (perplexity/… or e.g. openrouter/perplexity/…), so look on every response
+	content := appendCitations(c.Choices[0].Message.Content, extractCitations(c))
 
 	// Log successful model call only if logging is enabled
 	if logToJsonl {

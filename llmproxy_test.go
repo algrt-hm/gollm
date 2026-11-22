@@ -18,7 +18,7 @@ func TestLLMProxyWrapperForProvider(t *testing.T) {
 	}
 
 	t.Run("mock_response_contains_expected_content", func(t *testing.T) {
-		result, err := LLMProxyWrapperForProvider("ChatGPT", "Mock prompt", "openai:gpt-5.4", true, false, true)
+		result, err := LLMProxyWrapperForProvider("ChatGPT", "Mock prompt", "openai/gpt-5.4", true, false, true)
 		if err != nil {
 			t.Fatalf("Expected no error, got %v", err)
 		}
@@ -28,7 +28,7 @@ func TestLLMProxyWrapperForProvider(t *testing.T) {
 	})
 
 	t.Run("mock_response_has_provider_header_in_normal_mode", func(t *testing.T) {
-		result, err := LLMProxyWrapperForProvider("ChatGPT", "Mock prompt", "openai:gpt-5.4", true, false, false)
+		result, err := LLMProxyWrapperForProvider("ChatGPT", "Mock prompt", "openai/gpt-5.4", true, false, false)
 		if err != nil {
 			t.Fatalf("Expected no error, got %v", err)
 		}
@@ -255,11 +255,13 @@ func TestProxyModelName(t *testing.T) {
 		model    string
 		expected string
 	}{
-		{ProviderChatGPT, "gpt-5.4", "openai:gpt-5.4"},
-		{ProviderClaude, "claude-sonnet-4-6", "anthropic:claude-sonnet-4-6"},
-		{ProviderGemini, "models/gemini-3.1-pro-preview", "gemini:models/gemini-3.1-pro-preview"},
-		{ProviderCerebras, "gpt-oss-120b", "cerebras:gpt-oss-120b"},
-		{ProviderPerplexity, "sonar-pro", "perplexity:sonar-pro"},
+		{ProviderChatGPT, "gpt-5.4", "openai/gpt-5.4"},
+		{ProviderClaude, "claude-sonnet-4-6", "anthropic/claude-sonnet-4-6"},
+		{ProviderGemini, "models/gemini-3.1-pro-preview", "gemini/models/gemini-3.1-pro-preview"},
+		{ProviderCerebras, "gpt-oss-120b", "cerebras/gpt-oss-120b"},
+		{ProviderPerplexity, "sonar-pro", "perplexity/sonar-pro"},
+		{ProviderDeepseek, "deepseek-v4-pro", "deepseek/deepseek-v4-pro"},
+		{Provider("openrouter"), "openrouter/openai/gpt-4o-mini", "openrouter/openai/gpt-4o-mini"},
 	}
 
 	for _, tc := range tests {

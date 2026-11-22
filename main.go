@@ -28,18 +28,24 @@ type ModelResponse struct {
 
 // struct for options
 type optionsStruct struct {
-	useGemini      bool
-	usePerplexity  bool
-	useChatGPT     bool
-	useCerebras    bool
-	useClaude      bool
-	useDeepseek    bool
-	modelsImplied  bool // true when no model flags were given and all providers defaulted on
-	bypassLLMProxy bool
-	useLLMProxy    bool
-	logToJsonl     bool
-	quietMode      bool
-	interactive    bool
+	useGemini     bool
+	usePerplexity bool
+	useChatGPT    bool
+	useCerebras   bool
+	useClaude     bool
+	useDeepseek   bool
+	// -m models for providers gollm has a client for, in command-line order; each
+	// replaces its provider's DefaultModels entry when the models are called
+	modelOverrides []modelOverride
+	// -m models whose provider gollm has no client for (e.g. openrouter/openai/gpt-4o);
+	// sent as given to LLM Proxy, so they need the proxy
+	passthroughModels []string
+	modelsImplied     bool // true when no model flags were given and all providers defaulted on
+	bypassLLMProxy    bool
+	useLLMProxy       bool
+	logToJsonl        bool
+	quietMode         bool
+	interactive       bool
 
 	readLog    bool
 	readLogIdx int
@@ -344,7 +350,10 @@ func fmtDefaultModels() string {
 	) + "\n"
 }
 
-func PrintUsage(connectedToInternet bool, logPathDisplay string) string {
+// PrintUsage returns the help text. The "export ..." examples are shown only for
+// environment variables that are not already set (whoever set them knows how);
+// includeAllKeys shows every one regardless, which is how the README's copy is made.
+func PrintUsage(connectedToInternet bool, logPathDisplay string, includeAllKeys bool) string {
 	// The logging path is dynamic
 
 	usageFmt := `%s [options] [model]
@@ -368,32 +377,40 @@ model:
 -g	use Gemini
 -f	use Cerebras
 -p	use Perplexity
--s	use Claude (Sonnet)
+-s	use Claude
 -d	use DeepSeek
-
-API keys should be set using the environment variables below:
-
-# For Perplexity
-export %s="your Perplexity API key here"
-
-# For ChatGPT
-export %s="your OpenAI API key here"
-
-# For Gemini
-export %s="your Gemini API key here"
-
-# For Cerebras
-export %s="your Cerebras API key here"
-
-# For Claude
-export %s="your Anthropic API key here"
-
-# For DeepSeek
-export %s="your DeepSeek API key here"
-
-# For LLM Proxy (proxy enabled automatically when set, -x to bypass)
-export LLM_PROXY_URL="http://localhost:8000/v1"
+-m	provider/model	use a specific model, e.g. -m openai/gpt-6.2-sol (repeatable, one model per provider)
+	(providers: openai or chatgpt, anthropic or claude, gemini, cerebras, perplexity, deepseek;
+	any other, e.g. openrouter/openai/gpt-4o, goes through LLM Proxy as given)
 `
+	usage := fmt.Sprintf(usageFmt, "gollm", logPathDisplay)
+
+	// Examples of how to set each environment variable, in display order
+	envExamples := []struct {
+		name    string
+		heading string
+		example string
+	}{
+		{perplexityApiKey, "For Perplexity", "your Perplexity API key here"},
+		{chatGPTApiKey, "For ChatGPT", "your OpenAI API key here"},
+		{geminiApiKey, "For Gemini", "your Gemini API key here"},
+		{cerebrasApiKey, "For Cerebras", "your Cerebras API key here"},
+		{claudeApiKey, "For Claude", "your Anthropic API key here"},
+		{deepseekApiKey, "For DeepSeek", "your DeepSeek API key here"},
+		{llmProxyURLEnvVar, "For LLM Proxy (proxy enabled automatically when set, -x to bypass)", "http://localhost:8000/v1"},
+	}
+
+	var exports strings.Builder
+	for _, e := range envExamples {
+		if includeAllKeys || os.Getenv(e.name) == "" {
+			fmt.Fprintf(&exports, "\n# %s\nexport %s=\"%s\"\n", e.heading, e.name, e.example)
+		}
+	}
+	if exports.Len() > 0 {
+		usage += "\nAPI keys should be set using the environment variables below:\n" + exports.String()
+	}
+
+	setup := ""
 	apiKeyExtendo := "- You already have %s set\n"
 
 	haveGeminiAPIKey := getGeminiAPIKey() != ""
@@ -406,54 +423,52 @@ export LLM_PROXY_URL="http://localhost:8000/v1"
 
 	// If we have any of the keys
 	if haveGeminiAPIKey || havePerplexityAPIKey || haveChatGPTAPIKey || haveCerebrasAPIKey || haveClaudeAPIKey || haveDeepseekAPIKey || haveLLMProxyURL {
-		usageFmt += "\nSetup:\n"
+		setup += "\nSetup:\n"
 
 		if havePerplexityAPIKey {
-			usageFmt += fmt.Sprintf(apiKeyExtendo, perplexityApiKey)
+			setup += fmt.Sprintf(apiKeyExtendo, perplexityApiKey)
 		}
 
 		if haveChatGPTAPIKey {
-			usageFmt += fmt.Sprintf(apiKeyExtendo, chatGPTApiKey)
+			setup += fmt.Sprintf(apiKeyExtendo, chatGPTApiKey)
 		}
 
 		if haveGeminiAPIKey {
-			usageFmt += fmt.Sprintf(apiKeyExtendo, geminiApiKey)
+			setup += fmt.Sprintf(apiKeyExtendo, geminiApiKey)
 		}
 
 		if haveCerebrasAPIKey {
-			usageFmt += fmt.Sprintf(apiKeyExtendo, cerebrasApiKey)
+			setup += fmt.Sprintf(apiKeyExtendo, cerebrasApiKey)
 		}
 
 		if haveClaudeAPIKey {
-			usageFmt += fmt.Sprintf(apiKeyExtendo, claudeApiKey)
+			setup += fmt.Sprintf(apiKeyExtendo, claudeApiKey)
 		}
 
 		if haveDeepseekAPIKey {
-			usageFmt += fmt.Sprintf(apiKeyExtendo, deepseekApiKey)
+			setup += fmt.Sprintf(apiKeyExtendo, deepseekApiKey)
 		}
 
 		if haveLLMProxyURL {
-			usageFmt += fmt.Sprintf(apiKeyExtendo, llmProxyURLEnvVar)
+			setup += fmt.Sprintf(apiKeyExtendo, llmProxyURLEnvVar)
 		}
 
 	}
 	// TODO: should we do something if impliedly we have none?
 
 	if connectedToInternet {
-		usageFmt += "- You are connected to the internet\n"
+		setup += "- You are connected to the internet\n"
 	} else {
-		usageFmt += "- You are offline (or internet connectivity could not be verified)\n"
+		setup += "- You are offline (or internet connectivity could not be verified)\n"
 	}
 
 	if haveChatGPTAPIKey && haveGeminiAPIKey && havePerplexityAPIKey && haveCerebrasAPIKey && haveClaudeAPIKey && haveDeepseekAPIKey && connectedToInternet {
-		usageFmt += "- We're ready to rumble :)\n"
+		setup += "- We're ready to rumble :)\n"
 	}
 
-	usageFmt += "\n"
+	setup += "\n"
 
-	// os.Args[0] may be a nonsensical if testing
-	usage := fmt.Sprintf(usageFmt, "gollm", logPathDisplay, perplexityApiKey, chatGPTApiKey, geminiApiKey, cerebrasApiKey, claudeApiKey, deepseekApiKey)
-	return usage + fmtDefaultModels()
+	return usage + setup + fmtDefaultModels()
 }
 
 func readStdin(showPrompt bool) string {
@@ -488,6 +503,10 @@ func readPipe() string {
 }
 
 func callModels(o optionsStruct) {
+	// -m models take effect here, not while parsing arguments (see applyModelOverrides),
+	// and pass-through models need the proxy whatever the caller checked
+	applyModelOverrides(o)
+	requireProxyForPassthrough(o)
 
 	// When no models were explicitly requested we default to all providers;
 	// skip any without an API key rather than exiting (the proxy handles auth itself)
@@ -529,35 +548,19 @@ func callModels(o optionsStruct) {
 		}
 	}
 
-	// Tell the user which models we're using
+	// Tell the user which models we're using: the providers by name, then any
+	// pass-through specs, each group sorted on its own (they are different
+	// vocabularies, so one sort would only interleave them by byte order)
 	var modelsNameSlice []string
-
-	if o.useCerebras {
-		modelsNameSlice = append(modelsNameSlice, "Cerebras")
+	for _, p := range o.selectedProviders() {
+		modelsNameSlice = append(modelsNameSlice, string(p))
 	}
+	sort.Strings(modelsNameSlice)
+	passthrough := append([]string(nil), o.passthroughModels...)
+	sort.Strings(passthrough)
+	modelsNameSlice = append(modelsNameSlice, passthrough...)
 
-	if o.usePerplexity {
-		modelsNameSlice = append(modelsNameSlice, "Perplexity")
-	}
-
-	if o.useGemini {
-		modelsNameSlice = append(modelsNameSlice, "Gemini")
-	}
-
-	if o.useChatGPT {
-		modelsNameSlice = append(modelsNameSlice, "ChatGPT")
-	}
-
-	if o.useClaude {
-		modelsNameSlice = append(modelsNameSlice, "Claude")
-	}
-
-	if o.useDeepseek {
-		modelsNameSlice = append(modelsNameSlice, "DeepSeek")
-	}
-
-	if o.useCerebras || o.usePerplexity || o.useGemini || o.useChatGPT || o.useClaude || o.useDeepseek {
-		sort.Strings(modelsNameSlice)
+	if len(modelsNameSlice) > 0 {
 		outS := strings.Join(modelsNameSlice, ", ")
 		if o.useLLMProxy {
 			Print("Using " + outS + " (via proxy)")
@@ -733,6 +736,22 @@ func callModels(o optionsStruct) {
 		}()
 	}
 
+	// Pass-through models (requireProxyForPassthrough above has checked the proxy is
+	// in use); the header names the provider, the prefix, and the status line the model
+	for _, model := range o.passthroughModels {
+		wg.Add(1)
+		go func(model string) {
+			defer wg.Done()
+			statusLine := "Hitting " + model + " (via proxy) ..."
+			output, err := LLMProxyWrapperForProvider(string(passthroughProvider(model)), o.promptText, model, false, o.logToJsonl, o.quietMode)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "%s failed: %v\n", model, err)
+				return
+			}
+			printAndRenderAtomically(statusLine, output)
+		}(model)
+	}
+
 	// Wait here ensures main doesn't exit before goroutines finish
 	wg.Wait()
 
@@ -760,7 +779,7 @@ func core(o optionsStruct) {
 
 	// PrintUsage
 	if o.printUsage {
-		fmt.Println(PrintUsage(isConnectedToInternet(), logPathToPrint))
+		fmt.Println(PrintUsage(isConnectedToInternet(), logPathToPrint, false))
 		os.Exit(0)
 	}
 
@@ -814,7 +833,7 @@ func main() {
 
 	// No arguments provided — show usage
 	if argc <= 1 {
-		fmt.Println(PrintUsage(isConnectedToInternet(), logPathToPrint))
+		fmt.Println(PrintUsage(isConnectedToInternet(), logPathToPrint, false))
 		os.Exit(0)
 	}
 

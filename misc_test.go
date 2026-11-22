@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -139,7 +140,7 @@ func TestFilletHelp(t *testing.T) {
 	}
 
 	helpFromReadme := ret[0]
-	helpFromCode := PrintUsage(true, logPathToPrint)
+	helpFromCode := PrintUsage(true, logPathToPrint, true)
 
 	// remove leading and trailing whitespace
 	helpFromReadme = strings.TrimSpace(helpFromReadme)
@@ -181,7 +182,7 @@ func TestFilletHelp(t *testing.T) {
 }
 
 func TestPrintUsageOfflineStatusLine(t *testing.T) {
-	usage := PrintUsage(false, logPathToPrint)
+	usage := PrintUsage(false, logPathToPrint, false)
 	if !strings.Contains(usage, "- You are offline (or internet connectivity could not be verified)") {
 		t.Errorf("Expected offline status line in usage output, got:\n%s", usage)
 	}
@@ -234,7 +235,7 @@ func TestHandleOpts(t *testing.T) {
 		if err != nil {
 			t.Errorf("Expected no error, got %v", err)
 		}
-		if ret != expected {
+		if !reflect.DeepEqual(ret, expected) {
 			t.Errorf("\nExpected %+v\nGot %+v", expected, ret)
 		}
 	})
@@ -273,7 +274,7 @@ func TestHandleOpts(t *testing.T) {
 		if err != nil {
 			t.Errorf("Expected no error, got %v", err)
 		}
-		if ret != expected {
+		if !reflect.DeepEqual(ret, expected) {
 			t.Errorf("\nExpected %+v\nGot %+v", expected, ret)
 		}
 	})
@@ -309,7 +310,7 @@ func TestHandleOpts(t *testing.T) {
 		if err != nil {
 			t.Errorf("Expected no error, got %v", err)
 		}
-		if ret != expected {
+		if !reflect.DeepEqual(ret, expected) {
 			t.Errorf("\nExpected %+v\nGot %+v", expected, ret)
 		}
 	})
@@ -342,7 +343,7 @@ func TestHandleOpts(t *testing.T) {
 		if err != nil {
 			t.Errorf("Expected no error, got %v", err)
 		}
-		if ret != expected {
+		if !reflect.DeepEqual(ret, expected) {
 			t.Errorf("\nExpected %+v\nGot %+v", expected, ret)
 		}
 	})
@@ -391,7 +392,7 @@ func TestHandleOpts(t *testing.T) {
 		if err != nil {
 			t.Errorf("Expected no error, got %v", err)
 		}
-		if ret != expected {
+		if !reflect.DeepEqual(ret, expected) {
 			t.Errorf("\nExpected %+v\nGot %+v", expected, ret)
 		}
 
@@ -429,7 +430,7 @@ func TestHandleOpts(t *testing.T) {
 		if err != nil {
 			t.Errorf("Expected no error, got %v", err)
 		}
-		if ret != expected {
+		if !reflect.DeepEqual(ret, expected) {
 			t.Errorf("\nExpected %+v\nGot %+v", expected, ret)
 		}
 	})
@@ -465,7 +466,7 @@ func TestHandleOpts(t *testing.T) {
 		if err != nil {
 			t.Errorf("Expected no error, got %v", err)
 		}
-		if ret != expected {
+		if !reflect.DeepEqual(ret, expected) {
 			t.Errorf("\nExpected %+v\nGot %+v", expected, ret)
 		}
 	})
@@ -605,5 +606,278 @@ func TestIsDarkBackground(t *testing.T) {
 				t.Errorf("isDarkBackground(%v) = %v, want %v", tc.c, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestPrintUsageHidesSetEnvExamples(t *testing.T) {
+	t.Setenv("OPENAI_API_KEY", "test")
+	t.Setenv("ANTHROPIC_API_KEY", "")
+
+	usage := PrintUsage(true, logPathToPrint, false)
+	if strings.Contains(usage, `export OPENAI_API_KEY=`) {
+		t.Errorf("expected no export example for a set variable, got:\n%s", usage)
+	}
+	if !strings.Contains(usage, `export ANTHROPIC_API_KEY=`) {
+		t.Errorf("expected an export example for an unset variable, got:\n%s", usage)
+	}
+
+	all := PrintUsage(true, logPathToPrint, true)
+	if !strings.Contains(all, `export OPENAI_API_KEY=`) {
+		t.Errorf("expected includeAllKeys to show every export example, got:\n%s", all)
+	}
+}
+
+func TestPrintUsageNoEnvHeadingWhenAllSet(t *testing.T) {
+	for _, k := range []string{"PERPLEXITY_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "CEREBRAS_API_KEY", "ANTHROPIC_API_KEY", "DEEPSEEK_API_KEY", "LLM_PROXY_URL"} {
+		t.Setenv(k, "test")
+	}
+	if usage := PrintUsage(true, logPathToPrint, false); strings.Contains(usage, "API keys should be set") {
+		t.Errorf("expected no environment variable heading when everything is set, got:\n%s", usage)
+	}
+}
+
+func TestParseModelSpec(t *testing.T) {
+	cases := []struct {
+		spec     string
+		provider Provider
+		model    string
+	}{
+		{"openai/gpt-6.2-sol", ProviderChatGPT, "gpt-6.2-sol"},
+		{"anthropic/claude-sonnet-5", ProviderClaude, "claude-sonnet-5"},
+		{"deepseek/deepseek-v4-flash", ProviderDeepseek, "deepseek-v4-flash"},
+		// gollm's own provider names work too, in any case
+		{"ChatGPT/gpt-5.4", ProviderChatGPT, "gpt-5.4"},
+		{"Claude/claude-opus-5", ProviderClaude, "claude-opus-5"},
+		{"DeepSeek/deepseek-v4-flash", ProviderDeepseek, "deepseek-v4-flash"},
+		{"OPENAI/gpt-5.4", ProviderChatGPT, "gpt-5.4"},
+		{" openai/gpt-5.4 ", ProviderChatGPT, "gpt-5.4"},
+		// Gemini models get the models/ prefix the SDK, the proxy and AvailableModels use
+		{"gemini/gemini-3.5-flash", ProviderGemini, "models/gemini-3.5-flash"},
+		{"gemini/models/gemini-3.5-flash", ProviderGemini, "models/gemini-3.5-flash"},
+		// anything else is a pass-through: the provider is the lower-cased prefix and
+		// the model is the whole spec, which the proxy takes as given
+		{"openrouter/openai/gpt-4o", Provider("openrouter"), "openrouter/openai/gpt-4o"},
+		{"OpenRouter/openai/gpt-4o", Provider("openrouter"), "openrouter/openai/gpt-4o"},
+	}
+	for _, c := range cases {
+		provider, model, err := parseModelSpec(c.spec)
+		if err != nil {
+			t.Errorf("parseModelSpec(%q): unexpected error %v", c.spec, err)
+			continue
+		}
+		if provider != c.provider || model != c.model {
+			t.Errorf("parseModelSpec(%q) = %s, %q; want %s, %q", c.spec, provider, model, c.provider, c.model)
+		}
+	}
+	for _, bad := range []string{"", "gpt-6.2-sol", "openai/", "/gpt-4o", "/"} {
+		if _, _, err := parseModelSpec(bad); err == nil {
+			t.Errorf("parseModelSpec(%q): expected an error", bad)
+		}
+	}
+}
+
+func TestHandleOptsModelFlag(t *testing.T) {
+	saved := DefaultModels
+	t.Cleanup(func() { DefaultModels = saved })
+
+	argv := []string{"gollm", "-m", "openai/gpt-6.2-sol", "hello there"}
+	opts, err := handleOpts(argv, len(argv))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !opts.useChatGPT || opts.useClaude || opts.useGemini || opts.modelsImplied {
+		t.Errorf("expected only ChatGPT selected, got %+v", opts)
+	}
+	want := []modelOverride{{ProviderChatGPT, "gpt-6.2-sol"}}
+	if !reflect.DeepEqual(opts.modelOverrides, want) {
+		t.Errorf("expected overrides %v, got %v", want, opts.modelOverrides)
+	}
+	if opts.promptText != "hello there" {
+		t.Errorf("expected prompt 'hello there', got %q", opts.promptText)
+	}
+
+	// parsing changes nothing, so -h still reports the built-in default
+	if DefaultModels != saved {
+		t.Errorf("handleOpts changed DefaultModels: %+v", DefaultModels)
+	}
+	// the override takes effect only when the models are about to be called
+	applyModelOverrides(opts)
+	if string(DefaultModels.ChatGPT) != "gpt-6.2-sol" {
+		t.Errorf("expected ChatGPT model gpt-6.2-sol after applyModelOverrides, got %s", DefaultModels.ChatGPT)
+	}
+	if got := proxyModelName(ProviderChatGPT, string(DefaultModels.ChatGPT)); got != "openai/gpt-6.2-sol" {
+		t.Errorf("unexpected proxy model name %q", got)
+	}
+}
+
+func TestHandleOptsModelFlagGollmProviderName(t *testing.T) {
+	// gollm's own provider name as the prefix selects that provider; it is never a
+	// pass-through (Provider("Claude") would otherwise collide with ProviderClaude)
+	argv := []string{"gollm", "-m", "Claude/claude-sonnet-5", "hi"}
+	opts, err := handleOpts(argv, len(argv))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !opts.useClaude || len(opts.passthroughModels) != 0 {
+		t.Errorf("expected Claude selected with no pass-through, got %+v", opts)
+	}
+	if want := []modelOverride{{ProviderClaude, "claude-sonnet-5"}}; !reflect.DeepEqual(opts.modelOverrides, want) {
+		t.Errorf("expected overrides %v, got %v", want, opts.modelOverrides)
+	}
+}
+
+func TestHandleOptsModelFlagLastArgNotPrompt(t *testing.T) {
+	// with piped input the model value may be the last arg; it must not become the prompt
+	argv := []string{"gollm", "-q", "-m", "gemini/gemini-3.5-flash"}
+	opts, err := handleOpts(argv, len(argv))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if opts.promptText != "" {
+		t.Errorf("expected no prompt, got %q", opts.promptText)
+	}
+	if want := []modelOverride{{ProviderGemini, "models/gemini-3.5-flash"}}; !opts.useGemini || !reflect.DeepEqual(opts.modelOverrides, want) {
+		t.Errorf("expected Gemini with models/gemini-3.5-flash, got %v %v", opts.useGemini, opts.modelOverrides)
+	}
+}
+
+func TestHandleOptsModelFlagMultiple(t *testing.T) {
+	argv := []string{"gollm", "-m", "anthropic/claude-sonnet-5", "-m", "deepseek/deepseek-v4-flash", "hi"}
+	opts, err := handleOpts(argv, len(argv))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !opts.useClaude || !opts.useDeepseek || opts.useChatGPT {
+		t.Errorf("expected Claude and DeepSeek only, got %+v", opts)
+	}
+	want := []modelOverride{{ProviderClaude, "claude-sonnet-5"}, {ProviderDeepseek, "deepseek-v4-flash"}}
+	if !reflect.DeepEqual(opts.modelOverrides, want) {
+		t.Errorf("expected overrides %v, got %v", want, opts.modelOverrides)
+	}
+}
+
+func TestHandleOptsModelFlagSameProviderTwice(t *testing.T) {
+	// a second -m for the same provider would silently replace the first, so it is refused
+	argv := []string{"gollm", "-m", "openai/gpt-5.4", "-m", "ChatGPT/o3", "compare"}
+	_, err := handleOpts(argv, len(argv))
+	if err == nil {
+		t.Fatal("expected an error for two -m models on one provider")
+	}
+	for _, want := range []string{"ChatGPT", "gpt-5.4", "o3"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("expected the error to name %q, got %q", want, err)
+		}
+	}
+}
+
+func TestHandleOptsModelFlagErrors(t *testing.T) {
+	cases := [][]string{
+		{"gollm", "-m"},
+		{"gollm", "-m", "gpt-6.2-sol", "hi"},
+		{"gollm", "-m", "openai/", "hi"},
+		{"gollm", "-m", "/gpt-4o", "hi"},
+	}
+	for _, argv := range cases {
+		if _, err := handleOpts(argv, len(argv)); err == nil {
+			t.Errorf("expected error for %v", argv)
+		}
+	}
+}
+
+func TestHandleOptsModelFlagPassthrough(t *testing.T) {
+	argv := []string{"gollm", "-m", "OpenRouter/openai/gpt-4o-mini", "-m", "openai/gpt-5.4", "hi"}
+	opts, err := handleOpts(argv, len(argv))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	// the prefix is lower-cased, so the provider derived from it is consistent everywhere
+	if !reflect.DeepEqual(opts.passthroughModels, []string{"openrouter/openai/gpt-4o-mini"}) {
+		t.Errorf("unexpected pass-through models %v", opts.passthroughModels)
+	}
+	if got := passthroughProvider(opts.passthroughModels[0]); got != Provider("openrouter") {
+		t.Errorf("expected provider openrouter, got %q", got)
+	}
+	if !opts.useChatGPT || opts.useClaude || opts.modelsImplied {
+		t.Errorf("expected ChatGPT plus the pass-through only, got %+v", opts)
+	}
+	if opts.promptText != "hi" {
+		t.Errorf("expected prompt 'hi', got %q", opts.promptText)
+	}
+
+	// interactive mode counts a pass-through model as its one model
+	argv = []string{"gollm", "-i", "-m", "openrouter/openai/gpt-4o-mini"}
+	if _, err := handleOpts(argv, len(argv)); err != nil {
+		t.Errorf("expected interactive with one pass-through model to be accepted, got %v", err)
+	}
+	argv = []string{"gollm", "-i", "-m", "openrouter/openai/gpt-4o-mini", "-c"}
+	if _, err := handleOpts(argv, len(argv)); err == nil {
+		t.Errorf("expected interactive with two models to be refused")
+	}
+}
+
+func TestPassthroughProxyError(t *testing.T) {
+	spec := "openrouter/openai/gpt-4o"
+
+	if msg := passthroughProxyError(optionsStruct{passthroughModels: []string{spec}, useLLMProxy: true}); msg != "" {
+		t.Errorf("expected no error with the proxy in use, got %q", msg)
+	}
+	if msg := passthroughProxyError(optionsStruct{useChatGPT: true}); msg != "" {
+		t.Errorf("expected no error without pass-through models, got %q", msg)
+	}
+
+	// each of the three ways of having no proxy gets its own remedy
+	bypassed := optionsStruct{passthroughModels: []string{spec}, bypassLLMProxy: true}
+	if msg := passthroughProxyError(bypassed); !strings.Contains(msg, "-x") || !strings.Contains(msg, spec) {
+		t.Errorf("expected the -x explanation naming the model, got %q", msg)
+	}
+
+	t.Setenv(llmProxyURLEnvVar, "")
+	noProxy := optionsStruct{passthroughModels: []string{spec}}
+	if msg := passthroughProxyError(noProxy); !strings.Contains(msg, "set "+llmProxyURLEnvVar) {
+		t.Errorf("expected to be told to set the variable, got %q", msg)
+	}
+
+	t.Setenv(llmProxyURLEnvVar, "http://proxy.test:6969/v1")
+	msg := passthroughProxyError(noProxy)
+	if !strings.Contains(msg, "http://proxy.test:6969/v1") || strings.Contains(msg, "set "+llmProxyURLEnvVar) {
+		t.Errorf("expected the unreachable-proxy explanation, got %q", msg)
+	}
+}
+
+func TestSelectedProviders(t *testing.T) {
+	o := optionsStruct{useClaude: true, useDeepseek: true, passthroughModels: []string{"openrouter/x"}}
+	if got := o.selectedProviders(); !reflect.DeepEqual(got, []Provider{ProviderClaude, ProviderDeepseek}) {
+		t.Errorf("unexpected selected providers %v", got)
+	}
+	if o.modelCount() != 3 {
+		t.Errorf("expected 3 models, got %d", o.modelCount())
+	}
+	if providerFlag(&o, Provider("openrouter")) != nil {
+		t.Error("expected no flag for a pass-through provider")
+	}
+	*providerFlag(&o, ProviderGemini) = true
+	if !o.useGemini {
+		t.Error("expected providerFlag to address the Gemini flag")
+	}
+}
+
+func TestIsKnownModel(t *testing.T) {
+	cases := []struct {
+		provider Provider
+		model    string
+		want     bool
+	}{
+		{ProviderChatGPT, "gpt-5.4", true},
+		{ProviderChatGPT, "gpt-7-sol", false},
+		{ProviderGemini, "models/gemini-3.5-flash", true},
+		// parseModelSpec adds the models/ prefix, so the bare form is not a listed model
+		{ProviderGemini, "gemini-3.5-flash", false},
+		{ProviderClaude, "claude-opus-5", true},
+		{Provider("openrouter"), "anything", false},
+	}
+	for _, c := range cases {
+		if got := isKnownModel(c.provider, c.model); got != c.want {
+			t.Errorf("isKnownModel(%s, %q) = %v, want %v", c.provider, c.model, got, c.want)
+		}
 	}
 }

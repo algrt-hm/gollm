@@ -21,6 +21,8 @@ Use the `-i` flag for multi-turn conversations with a single model:
 - `gollm -i -s` - Interactive chat with Claude
 - `gollm -i -p` - Interactive chat with Perplexity
 - `gollm -i -d` - Interactive chat with DeepSeek
+- `gollm -i -m openai/gpt-5.4` - Interactive chat with a specific model (see `-m` under Usage)
+- `gollm -i -m openrouter/openai/gpt-4o-mini` - Interactive chat with a model gollm has no client for, through LLM Proxy
 - `gollm -i -x -c` - Interactive chat with ChatGPT, bypassing LLM Proxy
 
 ![Interactive mode screenshot](./doc/gollm_interactive_screen.png)
@@ -54,10 +56,10 @@ Once in interactive mode, you can use these commands:
 |---------|-------------|
 | `/help` | Show available commands |
 | `/exit` or `/quit` | End the session |
-| `/memory` | Toggle memory mode (when enabled, chat history is sent to the model) |
-| `/model` | List available models for current provider |
+| `/memory` | Toggle memory mode (on by default; when off, only the current message is sent to the model) |
+| `/model` | List available models for current provider (a model given with `-m` that gollm has no client for has no list: restart with another `-m` to change it) |
 | `/model <number>` | Switch to a different model (e.g., `/model 2`) |
-| `/provider` | List available providers (shows which have API keys configured) |
+| `/provider` | List available providers (shows which have API keys configured; when the session started on a `-m` pass-through model, that model is listed too, so you can switch back to it) |
 | `/provider <number>` | Switch to a different provider (e.g., `/provider 3`) |
 | `/cite` | Toggle citation display in Perplexity responses (on by default) |
 | `/save` | Save conversation to a markdown file (prompts for filename) |
@@ -106,7 +108,15 @@ By way of a more advanced example:
 
 (Note: You'll need to set it up first, which involves getting API keys from the AI providers.)
 
-If you only want to use one model, you can specify that with flags ...
+If you only want to use one provider, you can specify that with flags (`-c` for ChatGPT, `-s` for Claude, and so on; see Usage below), and `-m provider/model` picks a specific model:
+
+```sh
+gollm -m openai/gpt-5.4 "Please tell me a little about yourself"
+gollm -m anthropic/claude-sonnet-5 -m deepseek/deepseek-v4-flash "Compare notes"
+gollm -m openrouter/openai/gpt-4o-mini "Please tell me a little about yourself"
+```
+
+The prefix is the provider: the LLM Proxy names (`openai`, `anthropic`, `gemini`, `cerebras`, `perplexity`, `deepseek`) or gollm's own (`chatgpt`, `claude`, …), in any case. `-m` can be repeated for different providers, but only one model per provider per run. A model that isn't in gollm's list is still sent, with a note on stderr. Any other prefix (`openrouter/…` in the last example) is sent to LLM Proxy as given, so it needs `LLM_PROXY_URL` set and the proxy running; without it gollm says why it stopped.
 
 I use an expanded version of the above to auto-generate git commit messages which I then copy and paste:
 
@@ -143,8 +153,11 @@ model:
 -g	use Gemini
 -f	use Cerebras
 -p	use Perplexity
--s	use Claude (Sonnet)
+-s	use Claude
 -d	use DeepSeek
+-m	provider/model	use a specific model, e.g. -m openai/gpt-6.2-sol (repeatable, one model per provider)
+	(providers: openai or chatgpt, anthropic or claude, gemini, cerebras, perplexity, deepseek;
+	any other, e.g. openrouter/openai/gpt-4o, goes through LLM Proxy as given)
 
 API keys should be set using the environment variables below:
 
@@ -182,10 +195,10 @@ Setup:
 
 Default models:
 - Perplexity: sonar-pro
-- ChatGPT: gpt-5.6-sol
+- ChatGPT: gpt-6.2-sol
 - Gemini: models/gemini-3.1-pro-preview
 - Cerebras: gpt-oss-120b
-- Claude: claude-opus-5
+- Claude: claude-opus-5-5
 - DeepSeek: deepseek-v4-pro
 ```
 
