@@ -168,8 +168,7 @@ func ChatGPTWrapper(promptText string, mock bool, raw bool) (string, error) {
 	}
 
 	// Update status string *after* the loop in case finishReason was modified
-	fmtStr := "Model: %s, %d tokens used, finished due to: %s, duration: %.3f seconds"
-	status := fmt.Sprintf(fmtStr, c.Model, c.Usage.TotalTokens, finishReason, duration.Seconds())
+	status := fmt.Sprintf("Model: %s, %d tokens used%s, duration: %.3f seconds", c.Model, c.Usage.TotalTokens, finishedDueTo(finishReason), duration.Seconds())
 
 	return fmt.Sprintf("# ChatGPT\n\n%s\n\n%s\n\n", status, contentBuilder.String()), nil
 }

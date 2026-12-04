@@ -14,7 +14,7 @@ gollm is a simple tool that connects your terminal to powerful AI models like Op
 
 Use the `-i` flag for multi-turn conversations with a single model:
 
-- `gollm -i` - Interactive chat (auto-selects provider: Cerebras > Claude > ChatGPT > Gemini > Perplexity > DeepSeek)
+- `gollm -i` - Interactive chat (auto-selects provider: Claude > ChatGPT > DeepSeek > Gemini > Perplexity > Cerebras)
 - `gollm -i -c` - Interactive chat with ChatGPT
 - `gollm -i -g` - Interactive chat with Gemini
 - `gollm -i -f` - Interactive chat with Cerebras
@@ -44,7 +44,7 @@ Interactive mode supports multiline input with history and line editing:
 | `Ctrl+U` | Clear from cursor to start of line |
 | `Delete` | Delete character at cursor |
 
-Note: Slash commands (`/exit`, `/help`, etc.) submit immediately on Enter.
+Note: Slash commands (`/exit`, `/help`, etc.) and a bare `exit` submit immediately on Enter.
 
 **Troubleshooting:** If your terminal appears corrupted after exiting (garbled text, no echo), run `reset` or `stty sane` to restore it.
 
@@ -55,7 +55,7 @@ Once in interactive mode, you can use these commands:
 | Command | Description |
 |---------|-------------|
 | `/help` | Show available commands |
-| `/exit` or `/quit` | End the session |
+| `/exit`, `/quit` or `exit` | End the session |
 | `/memory` | Toggle memory mode (on by default; when off, only the current message is sent to the model) |
 | `/model` | List available models for current provider (a model given with `-m` that gollm has no client for has no list: restart with another `-m` to change it) |
 | `/model <number>` | Switch to a different model (e.g., `/model 2`) |

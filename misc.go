@@ -41,6 +41,27 @@ func providerFlag(o *optionsStruct, p Provider) *bool {
 	}
 }
 
+// settleDefaultProvider finishes the choice handleOpts made for -i or -r with no
+// model flag, once the proxy decision is known. handleOpts took the first
+// provider in ProviderPreference with an API key; through the proxy no key is
+// needed, so the proxy gets the top preference whichever keys are set.
+func (o *optionsStruct) settleDefaultProvider() {
+	if !o.providerDefaulted {
+		return
+	}
+	if o.useLLMProxy {
+		for _, p := range AllProviders {
+			*providerFlag(o, p) = false
+		}
+		*providerFlag(o, ProviderPreference[0]) = true
+	}
+	if !o.interactive && !o.singleAction() {
+		// interactive mode names its provider in the welcome header; raw mode
+		// prints nothing else (and -h, -v, -t, -l* call no model, so no note)
+		fmt.Fprintf(os.Stderr, "raw mode (-r) with no model selected: using %s\n", o.selectedProviders()[0])
+	}
+}
+
 // selectedProviders returns the providers whose use* flag is set, in AllProviders order
 func (o *optionsStruct) selectedProviders() []Provider {
 	var out []Provider
@@ -153,11 +174,6 @@ func handleOpts(argv []string, argc int) (optionsStruct, error) {
 			p := GetPreferredProvider()
 			*providerFlag(&opts, p) = true
 			opts.providerDefaulted = true
-			if !opts.interactive && !opts.singleAction() {
-				// interactive mode names its provider in the welcome header; raw mode
-				// prints nothing else (and -h, -v, -t, -l* call no model, so no note)
-				fmt.Fprintf(os.Stderr, "raw mode (-r) with no model selected: using %s\n", p)
-			}
 		case n > 1:
 			mode := "interactive mode (-i)"
 			if !opts.interactive {
@@ -368,4 +384,16 @@ func getHomeDir() string {
 	}
 
 	return homeDir
+}
+
+// finishedDueTo returns the ", finished due to: <reason>" part of a status line,
+// or nothing when the model simply finished: "stop" (OpenAI-compatible APIs and
+// Gemini's STOP) or "end_turn" (Anthropic). Only unusual endings, such as
+// hitting the length limit, are worth a mention.
+func finishedDueTo(reason string) string {
+	switch strings.ToLower(strings.TrimSpace(reason)) {
+	case "stop", "end_turn":
+		return ""
+	}
+	return ", finished due to: " + reason
 }

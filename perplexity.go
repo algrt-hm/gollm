@@ -97,7 +97,7 @@ func FmtModelResponse(response ModelResponse, duration time.Duration, raw bool) 
 	var out string
 
 	if !raw {
-		out += fmt.Sprintf("Model: %s, %d tokens used, finished due to: %s, duration: %.3f seconds\n", response.Model, response.TotalTokens, response.FinishReason, duration.Seconds())
+		out += fmt.Sprintf("Model: %s, %d tokens used%s, duration: %.3f seconds\n", response.Model, response.TotalTokens, finishedDueTo(response.FinishReason), duration.Seconds())
 	}
 
 	// Citations, when there are any (as appendCitations does): a bare "Citations:"

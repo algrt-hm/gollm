@@ -6,7 +6,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -123,14 +122,6 @@ func isConnectedToInternet() bool {
 	return err == nil && ok
 }
 
-func Print(s string) (int, error) {
-	// not rawMode is the default case
-	if !rawMode {
-		return fmt.Println(s)
-	}
-	return 0, nil
-}
-
 // Render prints markdown: rendered by glamour, or as-is in rawMode. Both cases
 // live in RenderWithGlamour, so raw output gets one trailing-newline rule
 // whichever provider produced it (and the test-time no-op pointer covers both)
@@ -138,15 +129,12 @@ func Render(s string) {
 	RenderWithGlamourPtr(s)
 }
 
-// printAndRenderAtomically ensures one provider's status and rendered output
-// are emitted as a single contiguous block when running providers concurrently.
-func printAndRenderAtomically(statusLine string, renderedOutput string) {
+// renderAtomically ensures one provider's rendered output is emitted as a
+// single contiguous block when running providers concurrently.
+func renderAtomically(renderedOutput string) {
 	outputRenderMu.Lock()
 	defer outputRenderMu.Unlock()
 
-	if statusLine != "" {
-		Print(statusLine)
-	}
 	Render(renderedOutput)
 }
 
@@ -292,18 +280,27 @@ func isDarkBackground(c termenv.Color) bool {
 // terminal query has a timeout and interactive mode renders many times.
 //
 // GLAMOUR_STYLE (as used by glow) overrides detection: "dark", "light",
-// "notty", "dracula", ... or a path to a style JSON file.
+// "notty", "dracula", ... or a path to a style JSON file. A style file is
+// used as written; the built-in styles have their document margin removed so
+// output sits flush against the left edge.
 var glamourStyleOption = sync.OnceValue(func() glamour.TermRendererOption {
-	if s := os.Getenv("GLAMOUR_STYLE"); s != "" {
-		return glamour.WithStylePath(s)
+	name := os.Getenv("GLAMOUR_STYLE")
+	switch {
+	case name != "":
+		if _, ok := styles.DefaultStyles[name]; !ok {
+			return glamour.WithStylePath(name)
+		}
+	case !term.IsTerminal(int(os.Stdout.Fd())):
+		name = styles.NoTTYStyle
+	case isDarkBackground(termenv.BackgroundColor()):
+		name = styles.DarkStyle
+	default:
+		name = styles.LightStyle
 	}
-	if !term.IsTerminal(int(os.Stdout.Fd())) {
-		return glamour.WithStandardStyle(styles.NoTTYStyle)
-	}
-	if isDarkBackground(termenv.BackgroundColor()) {
-		return glamour.WithStandardStyle(styles.DarkStyle)
-	}
-	return glamour.WithStandardStyle(styles.LightStyle)
+	cfg := *styles.DefaultStyles[name] // copy: don't mutate glamour's globals
+	noMargin := uint(0)
+	cfg.Document.Margin = &noMargin
+	return glamour.WithStyles(cfg)
 })
 
 func RenderWithGlamour(text string) {
@@ -547,27 +544,6 @@ func callModels(o optionsStruct) {
 		}
 	}
 
-	// Tell the user which models we're using: the providers by name, then any
-	// pass-through specs, each group sorted on its own (they are different
-	// vocabularies, so one sort would only interleave them by byte order)
-	var modelsNameSlice []string
-	for _, p := range o.selectedProviders() {
-		modelsNameSlice = append(modelsNameSlice, string(p))
-	}
-	sort.Strings(modelsNameSlice)
-	passthrough := append([]string(nil), o.passthroughModels...)
-	sort.Strings(passthrough)
-	modelsNameSlice = append(modelsNameSlice, passthrough...)
-
-	if len(modelsNameSlice) > 0 {
-		outS := strings.Join(modelsNameSlice, ", ")
-		if o.useLLMProxy {
-			Print("Using " + outS + " (via proxy)")
-		} else {
-			Print("Using " + outS)
-		}
-	}
-
 	// Check we have API keys as required (skip when using proxy — proxy handles auth)
 	if !o.useLLMProxy {
 		if o.useChatGPT && getChatGPTAPIKey() == "" {
@@ -602,21 +578,18 @@ func callModels(o optionsStruct) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			var statusLine string
 			var output string
 			var err error
 			if o.useLLMProxy {
-				statusLine = "Hitting Perplexity API (via proxy) ..."
 				output, err = LLMProxyWrapperForProvider("Perplexity", o.promptText, proxyModelName(ProviderPerplexity, DefaultModels.Perplexity), false, o.rawMode)
 			} else {
-				statusLine = "Hitting Perplexity API ..."
 				output, err = PerplexityWrapper(o.promptText, false, o.rawMode)
 			}
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "Perplexity failed: %v\n", err)
 				return
 			}
-			printAndRenderAtomically(statusLine, output)
+			renderAtomically(output)
 		}()
 	}
 
@@ -624,21 +597,18 @@ func callModels(o optionsStruct) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			var statusLine string
 			var output string
 			var err error
 			if o.useLLMProxy {
-				statusLine = "Hitting ChatGPT API (via proxy) ..."
 				output, err = LLMProxyWrapperForProvider("ChatGPT", o.promptText, proxyModelName(ProviderChatGPT, string(DefaultModels.ChatGPT)), false, o.rawMode)
 			} else {
-				statusLine = "Hitting ChatGPT API ..."
 				output, err = ChatGPTWrapper(o.promptText, false, o.rawMode)
 			}
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "ChatGPT failed: %v\n", err)
 				return
 			}
-			printAndRenderAtomically(statusLine, output)
+			renderAtomically(output)
 		}()
 	}
 
@@ -646,21 +616,18 @@ func callModels(o optionsStruct) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			var statusLine string
 			var output string
 			var err error
 			if o.useLLMProxy {
-				statusLine = "Hitting Gemini API (via proxy) ..."
 				output, err = LLMProxyWrapperForProvider("Gemini", o.promptText, proxyModelName(ProviderGemini, DefaultModels.Gemini), false, o.rawMode)
 			} else {
-				statusLine = "Hitting Gemini API ..."
 				output, err = GeminiWrapper(o.promptText, false, o.rawMode)
 			}
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "Gemini failed: %v\n", err)
 				return
 			}
-			printAndRenderAtomically(statusLine, output)
+			renderAtomically(output)
 		}()
 	}
 
@@ -668,21 +635,18 @@ func callModels(o optionsStruct) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			var statusLine string
 			var output string
 			var err error
 			if o.useLLMProxy {
-				statusLine = "Hitting Cerebras API (via proxy) ..."
 				output, err = LLMProxyWrapperForProvider("Cerebras", o.promptText, proxyModelName(ProviderCerebras, DefaultModels.Cerebras), false, o.rawMode)
 			} else {
-				statusLine = "Hitting Cerebras API ..."
 				output, err = CerebrasWrapper(o.promptText, false, o.rawMode)
 			}
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "Cerebras failed: %v\n", err)
 				return
 			}
-			printAndRenderAtomically(statusLine, output)
+			renderAtomically(output)
 		}()
 	}
 
@@ -690,21 +654,18 @@ func callModels(o optionsStruct) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			var statusLine string
 			var output string
 			var err error
 			if o.useLLMProxy {
-				statusLine = "Hitting Claude API (via proxy) ..."
 				output, err = LLMProxyWrapperForProvider("Claude", o.promptText, proxyModelName(ProviderClaude, DefaultModels.Claude), false, o.rawMode)
 			} else {
-				statusLine = "Hitting Claude API ..."
 				output, err = ClaudeWrapper(o.promptText, false, o.rawMode)
 			}
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "Claude failed: %v\n", err)
 				return
 			}
-			printAndRenderAtomically(statusLine, output)
+			renderAtomically(output)
 		}()
 	}
 
@@ -712,21 +673,18 @@ func callModels(o optionsStruct) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			var statusLine string
 			var output string
 			var err error
 			if o.useLLMProxy {
-				statusLine = "Hitting DeepSeek API (via proxy) ..."
 				output, err = LLMProxyWrapperForProvider("DeepSeek", o.promptText, proxyModelName(ProviderDeepseek, DefaultModels.Deepseek), false, o.rawMode)
 			} else {
-				statusLine = "Hitting DeepSeek API ..."
 				output, err = DeepseekWrapper(o.promptText, false, o.rawMode)
 			}
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "DeepSeek failed: %v\n", err)
 				return
 			}
-			printAndRenderAtomically(statusLine, output)
+			renderAtomically(output)
 		}()
 	}
 
@@ -736,22 +694,17 @@ func callModels(o optionsStruct) {
 		wg.Add(1)
 		go func(model string) {
 			defer wg.Done()
-			statusLine := "Hitting " + model + " (via proxy) ..."
 			output, err := LLMProxyWrapperForProvider(string(passthroughProvider(model)), o.promptText, model, false, o.rawMode)
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "%s failed: %v\n", model, err)
 				return
 			}
-			printAndRenderAtomically(statusLine, output)
+			renderAtomically(output)
 		}(model)
 	}
 
 	// Wait here ensures main doesn't exit before goroutines finish
 	wg.Wait()
-
-	if !o.rawMode {
-		RenderWithGlamour("# Done\n")
-	}
 }
 
 func core(o optionsStruct) {
@@ -833,15 +786,14 @@ func main() {
 	// Proxy is on by default when LLM_PROXY_URL is set; -x bypasses it
 	if opts.bypassLLMProxy {
 		opts.useLLMProxy = false
-		fmt.Fprintf(os.Stderr, "LLM Proxy bypassed (-x flag).\n")
 	} else if os.Getenv(llmProxyURLEnvVar) != "" {
 		if CheckLLMProxyHealth() {
 			opts.useLLMProxy = true
-			fmt.Fprintf(os.Stderr, "LLM Proxy detected at %s, routing through proxy.\n", getLLMProxyURL())
 		} else {
 			fmt.Fprintf(os.Stderr, "LLM Proxy at %s is unreachable, falling back to direct API calls.\n", getLLMProxyURL())
 		}
 	}
+	opts.settleDefaultProvider()
 
 	// get whatever is being piped in (but not in interactive mode)
 	// a prompt argument and piped content are joined with a newline

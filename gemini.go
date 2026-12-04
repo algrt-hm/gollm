@@ -227,9 +227,9 @@ func GeminiLowerWrapper(promptText string, ctx context.Context, client *genai.Cl
 	}
 
 	if safetyRating != "" {
-		return fmt.Sprintf("\nModel: %s, %d tokens used, finished due to: %s, safety rating: %s, duration: %.3f seconds\n\n%s\n", modelName, totalTokenCount, finishReason, safetyRating, duration.Seconds(), buffer), nil
+		return fmt.Sprintf("\nModel: %s, %d tokens used%s, safety rating: %s, duration: %.3f seconds\n\n%s\n", modelName, totalTokenCount, finishedDueTo(finishReason), safetyRating, duration.Seconds(), buffer), nil
 	} else {
-		return fmt.Sprintf("\nModel: %s, %d tokens used, finished due to: %s, duration: %.3f seconds\n\n%s\n", modelName, totalTokenCount, finishReason, duration.Seconds(), buffer), nil
+		return fmt.Sprintf("\nModel: %s, %d tokens used%s, duration: %.3f seconds\n\n%s\n", modelName, totalTokenCount, finishedDueTo(finishReason), duration.Seconds(), buffer), nil
 	}
 }
 

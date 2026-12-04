@@ -32,8 +32,11 @@ func TestLLMProxyWrapperForProvider(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Expected no error, got %v", err)
 		}
-		if !strings.Contains(result, "# ChatGPT (via proxy)") {
-			t.Errorf("Expected '# ChatGPT (via proxy)' header, got %q", result)
+		if !strings.HasPrefix(result, "# ChatGPT\n") {
+			t.Errorf("Expected '# ChatGPT' header, got %q", result)
+		}
+		if !strings.Contains(result, "seconds (via proxy)\n") {
+			t.Errorf("Expected '(via proxy)' at the end of the status line, got %q", result)
 		}
 		if !strings.Contains(result, "mocked LLM Proxy response") {
 			t.Errorf("Expected mocked response in output, got %q", result)
@@ -271,5 +274,30 @@ func TestProxyModelName(t *testing.T) {
 				t.Errorf("proxyModelName(%s, %q) = %q, want %q", tc.provider, tc.model, result, tc.expected)
 			}
 		})
+	}
+}
+
+func TestIsCachedResponse(t *testing.T) {
+	mk := func(v string) *http.Response {
+		r := &http.Response{Header: http.Header{}}
+		if v != "" {
+			r.Header.Set("X-Cache", v)
+		}
+		return r
+	}
+	cases := []struct {
+		resp *http.Response
+		want bool
+	}{
+		{nil, false},
+		{mk(""), false},
+		{mk("miss"), false},
+		{mk("hit"), true},
+		{mk("HIT"), true},
+	}
+	for _, c := range cases {
+		if got := isCachedResponse(c.resp); got != c.want {
+			t.Errorf("isCachedResponse(%v) = %v, want %v", c.resp, got, c.want)
+		}
 	}
 }

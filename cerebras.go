@@ -118,9 +118,7 @@ func CerebrasWrapper(promptText string, mock bool, raw bool) (string, error) {
 	}
 
 	// Model: sonar-pro, 135 tokens used, finished due to: length, duration: 0.000 seconds
-	fmtStr := "Model: %s, %d tokens used, finished due to: %s, duration: %.3f seconds"
-
-	status := fmt.Sprintf(fmtStr, c.Model, c.Usage.TotalTokens, c.Choices[0].FinishReason, duration.Seconds())
+	status := fmt.Sprintf("Model: %s, %d tokens used%s, duration: %.3f seconds", c.Model, c.Usage.TotalTokens, finishedDueTo(string(c.Choices[0].FinishReason)), duration.Seconds())
 
 	// TODO: need to loop through choices per the Gemini example in case we get more than one back
 	return fmt.Sprintf("# Cerebras\n\n%s\n\n%s\n\n", status, c.Choices[0].Message.Content), nil

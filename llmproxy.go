@@ -91,24 +91,33 @@ func LLMProxyGenChatCompletionMock() *openai.ChatCompletion {
 	}
 }
 
-func LLMProxyLowerWrapper(promptText string, mock bool, model string) (*openai.ChatCompletion, error) {
+// isCachedResponse reports whether llm-proxy served the response from its
+// cache, which it marks with an "x-cache: hit" header.
+func isCachedResponse(resp *http.Response) bool {
+	return resp != nil && strings.EqualFold(resp.Header.Get("X-Cache"), "hit")
+}
+
+// LLMProxyLowerWrapper sends a one-shot prompt through the proxy. It also
+// reports whether the proxy answered from its cache.
+func LLMProxyLowerWrapper(promptText string, mock bool, model string) (*openai.ChatCompletion, bool, error) {
 	if mock {
-		return LLMProxyGenChatCompletionMock(), nil
+		return LLMProxyGenChatCompletionMock(), false, nil
 	}
 
+	var httpResp *http.Response
 	client := openai.NewClient(option.WithAPIKey("not-needed"), option.WithBaseURL(getLLMProxyURL()))
 	chatCompletion, err := client.Chat.Completions.New(context.TODO(), openai.ChatCompletionNewParams{
 		Messages: []openai.ChatCompletionMessageParamUnion{
 			openai.UserMessage(promptText),
 		},
 		Model: model,
-	})
+	}, option.WithResponseInto(&httpResp))
 
 	if err != nil {
-		return nil, fmt.Errorf("API error: %w", err)
+		return nil, false, fmt.Errorf("API error: %w", err)
 	}
 
-	return chatCompletion, nil
+	return chatCompletion, isCachedResponse(httpResp), nil
 }
 
 // extractCitations pulls Perplexity's citations field out of an OpenAI-compatible
@@ -170,7 +179,7 @@ func llmproxyChat(history []ChatMessage, userInput string, model string, showCit
 func LLMProxyWrapperForProvider(providerName string, promptText string, model string, mock bool, raw bool) (string, error) {
 	fromTime := time.Now()
 
-	c, err := LLMProxyLowerWrapper(promptText, mock, model)
+	c, cached, err := LLMProxyLowerWrapper(promptText, mock, model)
 	if err != nil {
 		return "", err
 	}
@@ -190,9 +199,12 @@ func LLMProxyWrapperForProvider(providerName string, promptText string, model st
 		return content, nil
 	}
 
-	fmtStr := "Model: %s, %d tokens used, finished due to: %s, duration: %.3f seconds"
+	status := fmt.Sprintf("Model: %s, %d tokens used%s, duration: %.3f seconds", c.Model, c.Usage.TotalTokens, finishedDueTo(string(c.Choices[0].FinishReason)), duration.Seconds())
+	if cached {
+		status += " (via proxy, cached)"
+	} else {
+		status += " (via proxy)"
+	}
 
-	status := fmt.Sprintf(fmtStr, c.Model, c.Usage.TotalTokens, c.Choices[0].FinishReason, duration.Seconds())
-
-	return fmt.Sprintf("# %s (via proxy)\n\n%s\n\n%s\n\n", providerName, status, content), nil
+	return fmt.Sprintf("# %s\n\n%s\n\n%s\n\n", providerName, status, content), nil
 }

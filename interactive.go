@@ -464,10 +464,11 @@ func (r *MultilineReader) readLineFallback() (string, error) {
 	return strings.TrimSuffix(input, "\n"), err
 }
 
-// isExitCommand reports whether input (already trimmed) ends the session.
+// isExitCommand reports whether input (already trimmed) ends the session. A
+// bare "exit" counts too: it is never worth sending to the model.
 func isExitCommand(input string) bool {
 	switch input {
-	case "/exit", "/quit":
+	case "/exit", "/quit", "exit":
 		return true
 	}
 	return false
@@ -690,12 +691,12 @@ var AllProviders = []Provider{
 // ProviderPreference defines the order of preference for auto-selecting a provider
 // The first provider with a valid API key will be used
 var ProviderPreference = []Provider{
-	ProviderCerebras,
 	ProviderClaude,
 	ProviderChatGPT,
+	ProviderDeepseek,
 	ProviderGemini,
 	ProviderPerplexity,
-	ProviderDeepseek,
+	ProviderCerebras,
 }
 
 // hasAPIKey checks if an API key is set for the given provider
@@ -883,7 +884,7 @@ func InteractiveSession(o optionsStruct) {
 
 **Commands:**
 - ` + "`/help`" + ` - show this help message
-- ` + "`/exit`" + ` or ` + "`/quit`" + ` - end the session
+- ` + "`/exit`" + `, ` + "`/quit`" + ` or ` + "`exit`" + ` - end the session
 - ` + "`/memory`" + ` - toggle memory mode (sends chat history to model)
 - ` + "`/model`" + ` - list available models
 - ` + "`/model <number>`" + ` - switch to a different model
@@ -897,7 +898,7 @@ func InteractiveSession(o optionsStruct) {
 	if proxyMode {
 		providerLabel += " (via proxy)"
 	}
-	welcomeHeader := fmt.Sprintf("# Interactive Chat\n\n**Provider:** %s\n**Model:** `%s`\n\n%s\n\n---", providerLabel, currentModel, helpText)
+	welcomeHeader := fmt.Sprintf("# Interactive Chat\n\n**Provider:** %s\n**Model:** `%s`\n\n%s", providerLabel, currentModel, helpText)
 	RenderWithGlamourPtr(welcomeHeader)
 
 	var history []ChatMessage

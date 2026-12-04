@@ -190,8 +190,7 @@ func ClaudeWrapper(promptText string, mock bool, raw bool) (string, error) {
 		return r.Content, nil
 	}
 
-	fmtStr := "Model: %s, %d tokens used, finished due to: %s, duration: %.3f seconds"
-	status := fmt.Sprintf(fmtStr, r.Model, totalTokens, r.StopReason, duration.Seconds())
+	status := fmt.Sprintf("Model: %s, %d tokens used%s, duration: %.3f seconds", r.Model, totalTokens, finishedDueTo(string(r.StopReason)), duration.Seconds())
 
 	return fmt.Sprintf("# Claude\n\n%s\n\n%s\n\n", status, r.Content), nil
 }

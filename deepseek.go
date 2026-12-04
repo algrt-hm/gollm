@@ -106,9 +106,7 @@ func DeepseekWrapper(promptText string, mock bool, raw bool) (string, error) {
 		return c.Choices[0].Message.Content, nil
 	}
 
-	fmtStr := "Model: %s, %d tokens used, finished due to: %s, duration: %.3f seconds"
-
-	status := fmt.Sprintf(fmtStr, c.Model, c.Usage.TotalTokens, c.Choices[0].FinishReason, duration.Seconds())
+	status := fmt.Sprintf("Model: %s, %d tokens used%s, duration: %.3f seconds", c.Model, c.Usage.TotalTokens, finishedDueTo(string(c.Choices[0].FinishReason)), duration.Seconds())
 
 	return fmt.Sprintf("# DeepSeek\n\n%s\n\n%s\n\n", status, c.Choices[0].Message.Content), nil
 }

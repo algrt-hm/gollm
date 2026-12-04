@@ -916,3 +916,36 @@ func TestDefaultedProviderKeyError(t *testing.T) {
 		t.Errorf("defaulted provider with a key is fine, got %q", got)
 	}
 }
+
+func TestFinishedDueTo(t *testing.T) {
+	for _, r := range []string{"stop", "STOP", "end_turn"} {
+		if got := finishedDueTo(r); got != "" {
+			t.Errorf("finishedDueTo(%q) = %q, want empty", r, got)
+		}
+	}
+	if got, want := finishedDueTo("length"), ", finished due to: length"; got != want {
+		t.Errorf("finishedDueTo(\"length\") = %q, want %q", got, want)
+	}
+}
+
+// Through the proxy no API key is needed, so a defaulted provider becomes the
+// top preference; without it the key-based choice from handleOpts stands
+func TestSettleDefaultProvider(t *testing.T) {
+	viaProxy := optionsStruct{interactive: true, useCerebras: true, providerDefaulted: true, useLLMProxy: true}
+	viaProxy.settleDefaultProvider()
+	if got := viaProxy.selectedProviders(); len(got) != 1 || got[0] != ProviderPreference[0] {
+		t.Errorf("via proxy: selected %v, want [%s]", got, ProviderPreference[0])
+	}
+
+	direct := optionsStruct{interactive: true, useCerebras: true, providerDefaulted: true}
+	direct.settleDefaultProvider()
+	if got := direct.selectedProviders(); len(got) != 1 || got[0] != ProviderCerebras {
+		t.Errorf("direct: selected %v, want [Cerebras]", got)
+	}
+
+	named := optionsStruct{interactive: true, useCerebras: true, useLLMProxy: true}
+	named.settleDefaultProvider()
+	if got := named.selectedProviders(); len(got) != 1 || got[0] != ProviderCerebras {
+		t.Errorf("named -f: selected %v, want [Cerebras]", got)
+	}
+}
