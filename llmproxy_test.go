@@ -1,6 +1,8 @@
 package main
 
 import (
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -299,5 +301,69 @@ func TestIsCachedResponse(t *testing.T) {
 		if got := isCachedResponse(c.resp); got != c.want {
 			t.Errorf("isCachedResponse(%v) = %v, want %v", c.resp, got, c.want)
 		}
+	}
+}
+
+func TestSupportsPromptCacheOptions(t *testing.T) {
+	cases := map[string]bool{
+		"gpt-5.6-sol":   true,
+		"gpt-5.6":       true,
+		"gpt-6.1-terra": true,
+		"gpt-6.2-sol":   true,
+		"gpt-6":         true,
+		"gpt-10.0-x":    true,
+		// Answered with 400 "prompt_cache_options is not supported on this model".
+		"gpt-5.5":                false,
+		"gpt-5.4-mini":           false,
+		"gpt-5-nano":             false,
+		"gpt-4o-mini":            false,
+		"gpt-4.1":                false,
+		"o3":                     false,
+		"text-embedding-3-small": false,
+	}
+	for model, want := range cases {
+		if got := supportsPromptCacheOptions(model); got != want {
+			t.Errorf("supportsPromptCacheOptions(%q) = %v, want %v", model, got, want)
+		}
+	}
+}
+
+func TestLLMProxyLowerWrapperPromptCacheOptions(t *testing.T) {
+	cases := []struct {
+		model string
+		want  bool
+	}{
+		{"openai/gpt-6.2-sol", true},
+		{"openai/gpt-5.5", false},
+		// Only OpenAI takes the option, not an OpenAI model behind another upstream.
+		{"openrouter/openai/gpt-6.2-sol", false},
+		{"deepseek/deepseek-v4-pro", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.model, func(t *testing.T) {
+			var body map[string]any
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					t.Fatalf("decode request: %v", err)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprint(w, `{"id":"x","object":"chat.completion","model":"m","choices":[{"index":0,"message":{"role":"assistant","content":"OK"},"finish_reason":"stop"}]}`)
+			}))
+			defer server.Close()
+			t.Setenv(llmProxyURLEnvVar, server.URL+"/v1")
+
+			if _, _, err := LLMProxyLowerWrapper("hi", false, tc.model); err != nil {
+				t.Fatalf("LLMProxyLowerWrapper: %v", err)
+			}
+			opts, present := body["prompt_cache_options"]
+			if present != tc.want {
+				t.Fatalf("prompt_cache_options present = %v, want %v (body %v)", present, tc.want, body)
+			}
+			if tc.want {
+				if mode := opts.(map[string]any)["mode"]; mode != "explicit" {
+					t.Errorf("mode = %v, want explicit", mode)
+				}
+			}
+		})
 	}
 }

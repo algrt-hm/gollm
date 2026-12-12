@@ -6,7 +6,9 @@ import (
 	"encoding/hex"
 	"fmt"
 	"os"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -261,6 +263,40 @@ func streamChatCompletion(client openai.Client, messages []openai.ChatCompletion
 	}, nil
 }
 
+// gptVersionRe matches gpt-<major>[.<minor>] at the start of an OpenAI model id.
+var gptVersionRe = regexp.MustCompile(`^gpt-(\d+)(?:\.(\d+))?(?:-|$)`)
+
+// supportsPromptCacheOptions reports whether an OpenAI model takes
+// prompt_cache_options: GPT-5.6 and later. Older models answer 400
+// "prompt_cache_options is not supported on this model".
+func supportsPromptCacheOptions(model string) bool {
+	m := gptVersionRe.FindStringSubmatch(model)
+	if m == nil {
+		return false
+	}
+	major, _ := strconv.Atoi(m[1])
+	minor := 0
+	if m[2] != "" {
+		minor, _ = strconv.Atoi(m[2])
+	}
+	return major > 5 || (major == 5 && minor >= 6)
+}
+
+// oneShotCacheOptions turns off OpenAI prompt-cache writes for a one-shot
+// prompt. By default ("implicit") GPT-5.6 and later write every prompt of
+// 1,024+ tokens to the cache, at 1.25x the input rate, for 30 minutes; a
+// one-shot prompt (a commit message for a fresh diff) is rarely sent again in
+// that time, so the write is paid for and never read. "explicit" mode caches
+// only up to breakpoints the request marks, and this marks none. Interactive
+// chat keeps the default: each turn resends the history, which the cache then
+// serves at a tenth of the input rate.
+func oneShotCacheOptions(model string) []option.RequestOption {
+	if !supportsPromptCacheOptions(model) {
+		return nil
+	}
+	return []option.RequestOption{option.WithJSONSet("prompt_cache_options", map[string]string{"mode": "explicit"})}
+}
+
 func ChatGPTLowerWrapper(promptText string, mock bool) (*openai.ChatCompletion, error) {
 	if mock {
 		return ChatGPTGenChatCompletionMock(), nil
@@ -278,7 +314,7 @@ func ChatGPTLowerWrapper(promptText string, mock bool) (*openai.ChatCompletion, 
 		Messages:        messages,
 		Model:           DefaultModels.ChatGPT,
 		ReasoningEffort: shared.ReasoningEffort(reasoningEffort),
-	})
+	}, oneShotCacheOptions(string(DefaultModels.ChatGPT))...)
 
 	if err != nil {
 		return nil, fmt.Errorf("API error: %w", err)

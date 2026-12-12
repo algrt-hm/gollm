@@ -106,6 +106,11 @@ func LLMProxyLowerWrapper(promptText string, mock bool, model string) (*openai.C
 	}
 
 	var httpResp *http.Response
+	reqOpts := []option.RequestOption{option.WithResponseInto(&httpResp)}
+	// Only OpenAI itself takes prompt_cache_options; the proxy passes it through.
+	if upstream, ok := strings.CutPrefix(model, "openai/"); ok {
+		reqOpts = append(reqOpts, oneShotCacheOptions(upstream)...)
+	}
 	client := openai.NewClient(option.WithAPIKey("not-needed"), option.WithBaseURL(getLLMProxyURL()))
 	chatCompletion, err := client.Chat.Completions.New(context.TODO(), openai.ChatCompletionNewParams{
 		Messages: []openai.ChatCompletionMessageParamUnion{
@@ -113,7 +118,7 @@ func LLMProxyLowerWrapper(promptText string, mock bool, model string) (*openai.C
 		},
 		Model:           model,
 		ReasoningEffort: shared.ReasoningEffort(reasoningEffort),
-	}, option.WithResponseInto(&httpResp))
+	}, reqOpts...)
 
 	if err != nil {
 		return nil, false, fmt.Errorf("API error: %w", err)
