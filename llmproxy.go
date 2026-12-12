@@ -11,6 +11,7 @@ import (
 
 	"github.com/openai/openai-go/v2"
 	"github.com/openai/openai-go/v2/option"
+	"github.com/openai/openai-go/v2/shared"
 )
 
 const llmProxyURLEnvVar = "LLM_PROXY_URL"
@@ -110,7 +111,8 @@ func LLMProxyLowerWrapper(promptText string, mock bool, model string) (*openai.C
 		Messages: []openai.ChatCompletionMessageParamUnion{
 			openai.UserMessage(promptText),
 		},
-		Model: model,
+		Model:           model,
+		ReasoningEffort: shared.ReasoningEffort(reasoningEffort),
 	}, option.WithResponseInto(&httpResp))
 
 	if err != nil {
@@ -152,8 +154,9 @@ func llmproxyChat(history []ChatMessage, userInput string, model string, showCit
 	messages = append(messages, openai.UserMessage(userInput))
 
 	chatCompletion, err := client.Chat.Completions.New(context.TODO(), openai.ChatCompletionNewParams{
-		Messages: messages,
-		Model:    model,
+		Messages:        messages,
+		Model:           model,
+		ReasoningEffort: shared.ReasoningEffort(reasoningEffort),
 	})
 
 	if err != nil {

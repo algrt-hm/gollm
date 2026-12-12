@@ -2,17 +2,116 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
+	"os"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/openai/openai-go/v2"
 	"github.com/openai/openai-go/v2/option"
+	"github.com/openai/openai-go/v2/shared"
 )
 
+const openAIBaseURLEnvVar = "OPENAI_BASE_URL"
+const openAIModelEnvVar = "OPENAI_MODEL"
+const openAICustomAPIKeyEnvVar = "OPENAI_CUSTOM_API_KEY"
+
+func getOpenAIBaseURL() string {
+	return strings.TrimSpace(os.Getenv(openAIBaseURLEnvVar))
+}
+
+func hasCustomOpenAIBaseURL() bool {
+	return getOpenAIBaseURL() != ""
+}
+
+func getOpenAIModel() string {
+	return strings.TrimSpace(os.Getenv(openAIModelEnvVar))
+}
+
+func getOpenAICustomAPIKey() string {
+	return strings.TrimSpace(os.Getenv(openAICustomAPIKeyEnvVar))
+}
+
+// newSessionID returns a unique session identifier sent as X-Session-Id to
+// custom OpenAI-compatible endpoints to aid server-side request correlation.
+func newSessionID() string {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return fmt.Sprintf("gollm-%x", time.Now().UnixNano())
+	}
+	return "gollm-" + hex.EncodeToString(b[:])
+}
+
+// newOpenAIClient returns an OpenAI SDK client. When OPENAI_BASE_URL is set it
+// targets that endpoint and never forwards OPENAI_API_KEY (preventing accidental
+// credential leakage to local/third-party endpoints); set OPENAI_CUSTOM_API_KEY
+// if the custom endpoint requires authentication.
+func newOpenAIClient() openai.Client {
+	if baseURL := getOpenAIBaseURL(); baseURL != "" {
+		apiKey := getOpenAICustomAPIKey()
+		if apiKey == "" {
+			apiKey = "not-needed"
+		}
+		return openai.NewClient(option.WithAPIKey(apiKey), option.WithBaseURL(baseURL))
+	}
+	return openai.NewClient(option.WithAPIKey(GetChatGPTAPIKeyOrBail()))
+}
+
+// FetchOpenAIModelIDs returns the sorted list of model IDs reported by the
+// OpenAI (or OPENAI_BASE_URL) /models endpoint.
+func FetchOpenAIModelIDs() ([]string, error) {
+	client := newOpenAIClient()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	resp, err := client.Models.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	ids := make([]string, 0, len(resp.Data))
+	for _, model := range resp.Data {
+		ids = append(ids, model.ID)
+	}
+	sort.Strings(ids)
+	return ids, nil
+}
+
+// resolveCustomOpenAIModel determines which model to send when OPENAI_BASE_URL
+// is set: explicit -m wins, then OPENAI_MODEL, then auto-selecting if the
+// endpoint advertises a single model on /models.
+func resolveCustomOpenAIModel(explicitModel string, fetchModels func() ([]string, error)) (string, error) {
+	if m := strings.TrimSpace(explicitModel); m != "" {
+		return m, nil
+	}
+	if m := getOpenAIModel(); m != "" {
+		return m, nil
+	}
+	if fetchModels != nil {
+		if ids, err := fetchModels(); err == nil {
+			if len(ids) == 1 {
+				return ids[0], nil
+			}
+			if len(ids) > 1 {
+				var sb strings.Builder
+				fmt.Fprintf(&sb, "%s is set, but no model was specified (pass -m <model> or set %s).\nAvailable models at %s:\n",
+					openAIBaseURLEnvVar, openAIModelEnvVar, getOpenAIBaseURL())
+				for _, id := range ids {
+					fmt.Fprintf(&sb, "- %s\n", id)
+				}
+				return "", fmt.Errorf("%s", strings.TrimRight(sb.String(), "\n"))
+			}
+		}
+	}
+	return "", fmt.Errorf("%s is set, but no model was specified — pass -m <model> or set %s (run gollm -lc to list models)",
+		openAIBaseURLEnvVar, openAIModelEnvVar)
+}
+
 func ListOpenAIModels() string {
-	client := openai.NewClient(option.WithAPIKey(GetChatGPTAPIKeyOrBail()))
+	client := newOpenAIClient()
 
 	// context.TODO() is appropriate for simple short-lived API calls
 	// where e.g. no timeout is needed
@@ -22,16 +121,23 @@ func ListOpenAIModels() string {
 		Fatalf("Error listing models: %v", err)
 	}
 
-	// Sort models by creation timestamp (descending)
+	// Sort models by creation timestamp (descending), breaking ties alphabetically by ID
 	sort.SliceStable(resp.Data, func(i, j int) bool {
-		return resp.Data[i].Created > resp.Data[j].Created
+		if resp.Data[i].Created != resp.Data[j].Created {
+			return resp.Data[i].Created > resp.Data[j].Created
+		}
+		return resp.Data[i].ID < resp.Data[j].ID
 	})
 
 	// strings.Builder is an efficient way to build strings incrementally
 	// It minimizes memory copying and is more efficient than string concatenation
 	// The zero value is ready to use; no initialization needed
 	var builder strings.Builder
-	builder.WriteString("Available OpenAI Models:\n")
+	if baseURL := getOpenAIBaseURL(); baseURL != "" {
+		builder.WriteString(fmt.Sprintf("Available models at %s:\n", baseURL))
+	} else {
+		builder.WriteString("Available OpenAI Models:\n")
+	}
 	for _, model := range resp.Data {
 		// Convert Unix timestamp to a readable time format
 		createdTime := time.Unix(int64(model.Created), 0).Format(time.RFC1123)
@@ -77,17 +183,101 @@ func ChatGPTGenChatCompletionMock() *openai.ChatCompletion {
 	}
 }
 
+// streamChatCompletion calls Chat Completions with SSE streaming so custom
+// OpenAI-compatible servers flush tokens incrementally rather than buffering
+// the whole response. It tolerates partial/non-standard chunks (such as queue
+// status or reasoning-only deltas without id/model fields).
+func streamChatCompletion(client openai.Client, messages []openai.ChatCompletionMessageParamUnion, model string, sessionID string) (*openai.ChatCompletion, error) {
+	var reqOpts []option.RequestOption
+	if sessionID != "" {
+		reqOpts = append(reqOpts, option.WithHeader("X-Session-Id", sessionID))
+	}
+
+	stream := client.Chat.Completions.NewStreaming(context.TODO(), openai.ChatCompletionNewParams{
+		Messages:        messages,
+		Model:           model,
+		ReasoningEffort: shared.ReasoningEffort(reasoningEffort),
+		StreamOptions: openai.ChatCompletionStreamOptionsParam{
+			IncludeUsage: openai.Bool(true),
+		},
+	}, reqOpts...)
+	defer stream.Close()
+
+	var respModel string
+	var usage openai.CompletionUsage
+	var contents []*strings.Builder
+	var finishReasons []string
+
+	for stream.Next() {
+		chunk := stream.Current()
+		if chunk.Model != "" {
+			respModel = chunk.Model
+		}
+		if chunk.Usage.TotalTokens > 0 {
+			usage = chunk.Usage
+		}
+		for _, ch := range chunk.Choices {
+			idx := int(ch.Index)
+			if idx < 0 {
+				continue
+			}
+			for len(contents) <= idx {
+				contents = append(contents, &strings.Builder{})
+				finishReasons = append(finishReasons, "")
+			}
+			if ch.Delta.Content != "" {
+				contents[idx].WriteString(ch.Delta.Content)
+			}
+			if ch.FinishReason != "" {
+				finishReasons[idx] = ch.FinishReason
+			}
+		}
+	}
+
+	if err := stream.Err(); err != nil {
+		return nil, fmt.Errorf("API error: %w", err)
+	}
+
+	if respModel == "" {
+		respModel = model
+	}
+
+	choices := make([]openai.ChatCompletionChoice, len(contents))
+	for i, sb := range contents {
+		choices[i] = openai.ChatCompletionChoice{
+			Index: int64(i),
+			Message: openai.ChatCompletionMessage{
+				Role:    "assistant",
+				Content: sb.String(),
+			},
+			FinishReason: finishReasons[i],
+		}
+	}
+
+	return &openai.ChatCompletion{
+		Model:   respModel,
+		Choices: choices,
+		Usage:   usage,
+	}, nil
+}
+
 func ChatGPTLowerWrapper(promptText string, mock bool) (*openai.ChatCompletion, error) {
 	if mock {
 		return ChatGPTGenChatCompletionMock(), nil
 	}
 
-	client := openai.NewClient(option.WithAPIKey(GetChatGPTAPIKeyOrBail()))
+	client := newOpenAIClient()
+	messages := []openai.ChatCompletionMessageParamUnion{
+		openai.UserMessage(promptText),
+	}
+	if hasCustomOpenAIBaseURL() {
+		return streamChatCompletion(client, messages, string(DefaultModels.ChatGPT), newSessionID())
+	}
+
 	chatCompletion, err := client.Chat.Completions.New(context.TODO(), openai.ChatCompletionNewParams{
-		Messages: []openai.ChatCompletionMessageParamUnion{
-			openai.UserMessage(promptText),
-		},
-		Model: DefaultModels.ChatGPT,
+		Messages:        messages,
+		Model:           DefaultModels.ChatGPT,
+		ReasoningEffort: shared.ReasoningEffort(reasoningEffort),
 	})
 
 	if err != nil {
@@ -98,8 +288,8 @@ func ChatGPTLowerWrapper(promptText string, mock bool) (*openai.ChatCompletion, 
 }
 
 // chatGPTChat handles interactive chat with conversation history
-func chatGPTChat(history []ChatMessage, userInput string, model string) (string, error) {
-	client := openai.NewClient(option.WithAPIKey(GetChatGPTAPIKeyOrBail()))
+func chatGPTChat(history []ChatMessage, userInput string, model string, sessionID string) (string, error) {
+	client := newOpenAIClient()
 
 	// Build messages array from history
 	var messages []openai.ChatCompletionMessageParamUnion
@@ -113,13 +303,26 @@ func chatGPTChat(history []ChatMessage, userInput string, model string) (string,
 	// Add current user message
 	messages = append(messages, openai.UserMessage(userInput))
 
-	chatCompletion, err := client.Chat.Completions.New(context.TODO(), openai.ChatCompletionNewParams{
-		Messages: messages,
-		Model:    model,
-	})
+	var chatCompletion *openai.ChatCompletion
+	var err error
+	if hasCustomOpenAIBaseURL() {
+		if sessionID == "" {
+			sessionID = newSessionID()
+		}
+		chatCompletion, err = streamChatCompletion(client, messages, model, sessionID)
+	} else {
+		chatCompletion, err = client.Chat.Completions.New(context.TODO(), openai.ChatCompletionNewParams{
+			Messages:        messages,
+			Model:           model,
+			ReasoningEffort: shared.ReasoningEffort(reasoningEffort),
+		})
+		if err != nil {
+			err = fmt.Errorf("API error: %w", err)
+		}
+	}
 
 	if err != nil {
-		return "", fmt.Errorf("API error: %w", err)
+		return "", err
 	}
 
 	if len(chatCompletion.Choices) == 0 {
@@ -169,6 +372,11 @@ func ChatGPTWrapper(promptText string, mock bool, raw bool) (string, error) {
 
 	// Update status string *after* the loop in case finishReason was modified
 	status := fmt.Sprintf("Model: %s, %d tokens used%s, duration: %.3f seconds", c.Model, c.Usage.TotalTokens, finishedDueTo(finishReason), duration.Seconds())
+	header := "ChatGPT"
+	if baseURL := getOpenAIBaseURL(); baseURL != "" {
+		header = "OpenAI-compatible"
+		status += fmt.Sprintf(" (via %s)", baseURL)
+	}
 
-	return fmt.Sprintf("# ChatGPT\n\n%s\n\n%s\n\n", status, contentBuilder.String()), nil
+	return fmt.Sprintf("# %s\n\n%s\n\n%s\n\n", header, status, contentBuilder.String()), nil
 }

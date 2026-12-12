@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/openai/openai-go/v2/shared"
@@ -85,43 +86,84 @@ func (o *optionsStruct) singleAction() bool {
 	return o.printUsage || o.printVersion || o.printAPIKeys || o.listGeminiModels || o.listOpenAIModels || o.listAnthropicModels
 }
 
+// reasoningEfforts are the values -e accepts
+var reasoningEfforts = []string{"none", "minimal", "low", "medium", "high", "xhigh"}
+
 func handleOpts(argv []string, argc int) (optionsStruct, error) {
 	var opts optionsStruct
 
 	opts.useGemini, opts.usePerplexity, opts.useChatGPT, opts.useCerebras, opts.useClaude, opts.useDeepseek = false, false, false, false, false, false
+	opts.customOpenAIEndpoint = hasCustomOpenAIBaseURL()
 
-	// index of the argument consumed as the value of -m (so it isn't taken as the prompt)
-	modelValueIdx := -1
+	// index of the argument consumed as the value of -m or -e (so it isn't taken as the prompt)
+	valueIdx := -1
+	var rejectedProviderFlag string
 
 	// loop through each arg; argv[0] is the program name, which never starts with
 	// a dash, so it falls through the default case untouched
 	for idx, each := range argv {
-		if idx == modelValueIdx {
+		if idx == valueIdx {
 			continue
 		}
 
-		switch arg := strings.TrimSpace(each); arg {
+		arg := strings.TrimSpace(each)
+		if opts.customOpenAIEndpoint {
+			switch arg {
+			case "-g", "-p", "-f", "-s", "-d", "-b":
+				if rejectedProviderFlag == "" {
+					rejectedProviderFlag = arg
+				}
+				continue
+			}
+		}
+
+		switch arg {
 		case "-m":
 			if idx+1 >= argc {
+				if opts.customOpenAIEndpoint {
+					return opts, fmt.Errorf("-m requires a model name")
+				}
 				return opts, fmt.Errorf("-m requires a model in the form provider/model, e.g. openai/gpt-6.2-sol")
 			}
-			provider, model, err := parseModelSpec(argv[idx+1])
-			if err != nil {
-				return opts, err
-			}
-			if flag := providerFlag(&opts, provider); flag != nil {
-				// a second model for the same provider would silently replace the first
-				for _, ov := range opts.modelOverrides {
-					if ov.provider == provider {
-						return opts, fmt.Errorf("-m given twice for %s (%s and %s): gollm calls one model per provider, so run it once for each", provider, ov.model, model)
-					}
+			if opts.customOpenAIEndpoint {
+				model := strings.TrimSpace(argv[idx+1])
+				if model == "" {
+					return opts, fmt.Errorf("-m requires a model name")
 				}
-				opts.modelOverrides = append(opts.modelOverrides, modelOverride{provider: provider, model: model})
-				*flag = true
+				if len(opts.modelOverrides) > 0 {
+					return opts, fmt.Errorf("-m given twice (%s and %s): gollm calls one model per provider, so run it once for each", opts.modelOverrides[0].model, model)
+				}
+				opts.modelOverrides = append(opts.modelOverrides, modelOverride{provider: ProviderChatGPT, model: model})
+				opts.useChatGPT = true
 			} else {
-				opts.passthroughModels = append(opts.passthroughModels, model)
+				provider, model, err := parseModelSpec(argv[idx+1])
+				if err != nil {
+					return opts, err
+				}
+				if flag := providerFlag(&opts, provider); flag != nil {
+					// a second model for the same provider would silently replace the first
+					for _, ov := range opts.modelOverrides {
+						if ov.provider == provider {
+							return opts, fmt.Errorf("-m given twice for %s (%s and %s): gollm calls one model per provider, so run it once for each", provider, ov.model, model)
+						}
+					}
+					opts.modelOverrides = append(opts.modelOverrides, modelOverride{provider: provider, model: model})
+					*flag = true
+				} else {
+					opts.passthroughModels = append(opts.passthroughModels, model)
+				}
 			}
-			modelValueIdx = idx + 1
+			valueIdx = idx + 1
+		case "-e":
+			if idx+1 >= argc {
+				return opts, fmt.Errorf("-e requires an effort: %s", strings.Join(reasoningEfforts, ", "))
+			}
+			effort := strings.ToLower(strings.TrimSpace(argv[idx+1]))
+			if !slices.Contains(reasoningEfforts, effort) {
+				return opts, fmt.Errorf("-e %q is not an effort gollm knows (%s)", argv[idx+1], strings.Join(reasoningEfforts, ", "))
+			}
+			opts.reasoningEffort = effort
+			valueIdx = idx + 1
 		case "-h":
 			opts.printUsage = true
 		case "-v", "--version":
@@ -165,15 +207,23 @@ func handleOpts(argv []string, argc int) (optionsStruct, error) {
 		}
 	}
 
+	if rejectedProviderFlag != "" && !opts.singleAction() {
+		return opts, fmt.Errorf("cannot use %s while %s is set (unset %s to call built-in providers)", rejectedProviderFlag, openAIBaseURLEnvVar, openAIBaseURLEnvVar)
+	}
+
 	// Interactive mode and raw mode each need exactly one model: a chat has one
 	// partner, and raw output has no header to say which model answered
 	if opts.interactive || opts.rawMode {
 		switch n := opts.modelCount(); {
 		case n == 0:
-			// Default to the first preferred provider with an API key
-			p := GetPreferredProvider()
-			*providerFlag(&opts, p) = true
-			opts.providerDefaulted = true
+			if opts.customOpenAIEndpoint {
+				opts.useChatGPT = true
+			} else {
+				// Default to the first preferred provider with an API key
+				p := GetPreferredProvider()
+				*providerFlag(&opts, p) = true
+				opts.providerDefaulted = true
+			}
 		case n > 1:
 			mode := "interactive mode (-i)"
 			if !opts.interactive {
@@ -188,8 +238,8 @@ func handleOpts(argv []string, argc int) (optionsStruct, error) {
 	// and see if there is the flag character "-" in it
 	// if there is not, we assume a prompt
 	lastArg := argv[argc-1]
-	if argc-1 == modelValueIdx {
-		// the last arg is the value of -m, not a prompt
+	if argc-1 == valueIdx {
+		// the last arg is the value of -m or -e, not a prompt
 		lastArg = "-"
 	}
 	lastArgContainsDash := strings.Contains(lastArg, "-")
@@ -210,8 +260,9 @@ func handleOpts(argv []string, argc int) (optionsStruct, error) {
 
 	// If none explicitly selected
 	if opts.modelCount() == 0 {
-		// and we have not set interactive mode
-		if !opts.interactive {
+		if opts.customOpenAIEndpoint {
+			opts.useChatGPT = true
+		} else if !opts.interactive {
 			// then use all models; providers without API keys are skipped later in callModels
 			opts.modelsImplied = true
 			opts.useChatGPT, opts.useGemini, opts.usePerplexity, opts.useCerebras, opts.useClaude, opts.useDeepseek = true, true, true, true, true, true
@@ -303,10 +354,28 @@ func applyModelOverrides(o optionsStruct) {
 			DefaultModels.Deepseek = ov.model
 		}
 		// New models appear faster than gollm's list, so an unknown one is only a note
-		if !isKnownModel(ov.provider, ov.model) {
+		// (skipped for custom OpenAI-compatible endpoints, whose models aren't OpenAI's list)
+		if !o.customOpenAIEndpoint && !isKnownModel(ov.provider, ov.model) {
 			fmt.Fprintf(os.Stderr, "Note: %s is not in gollm's list of %s models; sending it anyway\n", ov.model, ov.provider)
 		}
 	}
+}
+
+// prepareCustomOpenAIModel resolves the model to send when OPENAI_BASE_URL is
+// set (-m wins, then OPENAI_MODEL, then auto-pick if /models lists a single model).
+func prepareCustomOpenAIModel(o optionsStruct) {
+	if !o.customOpenAIEndpoint {
+		return
+	}
+	explicit := ""
+	if len(o.modelOverrides) > 0 {
+		explicit = o.modelOverrides[0].model
+	}
+	model, err := resolveCustomOpenAIModel(explicit, FetchOpenAIModelIDs)
+	if err != nil {
+		Fatalf("%s", err)
+	}
+	DefaultModels.ChatGPT = shared.ChatModel(model)
 }
 
 // isKnownModel reports whether model is in AvailableModels for provider

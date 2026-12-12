@@ -24,6 +24,7 @@ Use the `-i` flag for multi-turn conversations with a single model:
 - `gollm -i -m openai/gpt-5.4` - Interactive chat with a specific model (see `-m` under Usage)
 - `gollm -i -m openrouter/openai/gpt-4o-mini` - Interactive chat with a model gollm has no client for, through LLM Proxy
 - `gollm -i -x -c` - Interactive chat with ChatGPT, bypassing LLM Proxy
+- `OPENAI_BASE_URL="http://localhost:8080/v1" gollm -i -m my-model` - Interactive chat against a custom OpenAI-compatible endpoint (`/model` queries `/v1/models` live)
 
 ![Interactive mode screenshot](./doc/gollm_interactive_screen.png)
 
@@ -118,6 +119,16 @@ gollm -m openrouter/openai/gpt-4o-mini "Please tell me a little about yourself"
 
 The prefix is the provider: the LLM Proxy names (`openai`, `anthropic`, `gemini`, `cerebras`, `perplexity`, `deepseek`) or gollm's own (`chatgpt`, `claude`, …), in any case. `-m` can be repeated for different providers, but only one model per provider per run. A model that isn't in gollm's list is still sent, with a note on stderr. Any other prefix (`openrouter/…` in the last example) is sent to LLM Proxy as given, so it needs `LLM_PROXY_URL` set and the proxy running; without it gollm says why it stopped.
 
+### Custom OpenAI-compatible endpoints
+
+Set `OPENAI_BASE_URL` to target any OpenAI-compatible server (e.g. `llama-swap`, `llama.cpp`, vLLM, Ollama, LM Studio) for a run. It automatically bypasses `LLM_PROXY_URL`, targets only that endpoint, uses SSE streaming with an `X-Session-Id` header, and never forwards `OPENAI_API_KEY` (set `OPENAI_CUSTOM_API_KEY` if the custom endpoint needs a Bearer token). Pass the server's model ID directly with `-m`, or set `OPENAI_MODEL` as the default (if neither is given and the server advertises a single model on `/models`, gollm picks it automatically):
+
+```sh
+OPENAI_BASE_URL="http://localhost:8080/v1" gollm -lc
+OPENAI_BASE_URL="http://localhost:8080/v1" gollm -m llm_auto-big "Please tell me a little about yourself"
+OPENAI_BASE_URL="http://localhost:8080/v1" OPENAI_MODEL="llm_auto-big" gollm -i
+```
+
 I use an expanded version of the above to auto-generate git commit messages which I then copy and paste:
 
 ```bash
@@ -144,6 +155,8 @@ options:
 -la	list Anthropic models
 -t	test API keys (shown masked, last four characters only)
 -r	raw mode: print only the response, as plain unrendered markdown (for scripts and pipes; one model, auto-selected like -i)
+-e	effort	reasoning effort: none, minimal, low, medium, high or xhigh (sent as reasoning_effort on
+	OpenAI-protocol requests: ChatGPT, Cerebras, DeepSeek, OPENAI_BASE_URL, and every model through LLM Proxy)
 
 model:
 -c	use ChatGPT
@@ -154,7 +167,8 @@ model:
 -d	use DeepSeek
 -m	provider/model	use a specific model, e.g. -m openai/gpt-6.2-sol (repeatable, one model per provider)
 	(providers: openai or chatgpt, anthropic or claude, gemini, cerebras, perplexity, deepseek;
-	any other, e.g. openrouter/openai/gpt-4o, goes through LLM Proxy as given)
+	any other, e.g. openrouter/openai/gpt-4o, goes through LLM Proxy as given;
+	with OPENAI_BASE_URL set, pass the endpoint's model ID directly, e.g. -m my-model)
 
 API keys should be set using the environment variables below:
 
@@ -178,6 +192,13 @@ export DEEPSEEK_API_KEY="your DeepSeek API key here"
 
 # For LLM Proxy (proxy enabled automatically when set, -x to bypass)
 export LLM_PROXY_URL="http://localhost:8000/v1"
+
+Custom OpenAI-compatible endpoint (set per command rather than exporting, as OPENAI_BASE_URL bypasses LLM Proxy and refuses other providers):
+
+# Route this run to a custom endpoint (API key optional)
+OPENAI_BASE_URL="http://localhost:8080/v1" gollm -m my-model "prompt"
+# Optional: OPENAI_MODEL="your-model-name" (default model, overridden by -m)
+# Optional: OPENAI_CUSTOM_API_KEY="your-token" (Bearer token if required; OPENAI_API_KEY is never sent there)
 
 Setup:
 - You already have PERPLEXITY_API_KEY set

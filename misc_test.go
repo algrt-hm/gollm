@@ -12,6 +12,16 @@ import (
 	"github.com/muesli/termenv"
 )
 
+func TestMain(m *testing.M) {
+	// OPENAI_BASE_URL, OPENAI_MODEL, and OPENAI_CUSTOM_API_KEY are per-command
+	// overrides that change how handleOpts and the OpenAI client behave; tests
+	// that want them set do so with t.Setenv.
+	for _, k := range []string{openAIBaseURLEnvVar, openAIModelEnvVar, openAICustomAPIKeyEnvVar} {
+		os.Unsetenv(k)
+	}
+	os.Exit(m.Run())
+}
+
 // checkCarriageReturns reads all the .go files in this directory and reports
 // whether any contain ^M (test-support only, so it lives in the test file)
 func checkCarriageReturns() bool {
@@ -484,8 +494,12 @@ func TestPrintUsageNoEnvHeadingWhenAllSet(t *testing.T) {
 	for _, k := range []string{"PERPLEXITY_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "CEREBRAS_API_KEY", "ANTHROPIC_API_KEY", "DEEPSEEK_API_KEY", "LLM_PROXY_URL"} {
 		t.Setenv(k, "test")
 	}
-	if usage := PrintUsage(true, false); strings.Contains(usage, "API keys should be set") {
+	usage := PrintUsage(true, false)
+	if strings.Contains(usage, "API keys should be set") {
 		t.Errorf("expected no environment variable heading when everything is set, got:\n%s", usage)
+	}
+	if !strings.Contains(usage, "OPENAI_BASE_URL") || !strings.Contains(usage, "OPENAI_CUSTOM_API_KEY") {
+		t.Errorf("expected custom endpoint per-command section to remain visible, got:\n%s", usage)
 	}
 }
 
@@ -948,4 +962,186 @@ func TestSettleDefaultProvider(t *testing.T) {
 	if got := named.selectedProviders(); len(got) != 1 || got[0] != ProviderCerebras {
 		t.Errorf("named -f: selected %v, want [Cerebras]", got)
 	}
+}
+
+func TestHandleOptsCustomOpenAIBaseURL(t *testing.T) {
+	t.Setenv("OPENAI_BASE_URL", "http://127.0.0.1:8080/v1")
+
+	t.Run("bare_prompt_selects_only_custom_endpoint", func(t *testing.T) {
+		argv := []string{"gollm", "hello"}
+		opts, err := handleOpts(argv, len(argv))
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !opts.customOpenAIEndpoint || !opts.useChatGPT || opts.modelsImplied || opts.providerDefaulted {
+			t.Errorf("unexpected flags: %+v", opts)
+		}
+		if opts.useClaude || opts.useGemini || opts.usePerplexity || opts.useCerebras || opts.useDeepseek {
+			t.Errorf("expected only ChatGPT selected, got %+v", opts)
+		}
+		if opts.promptText != "hello" {
+			t.Errorf("promptText = %q, want %q", opts.promptText, "hello")
+		}
+	})
+
+	t.Run("bare_and_slashed_model_names_accepted_verbatim", func(t *testing.T) {
+		for _, model := range []string{"llm_auto-big", "meta-llama/Llama-3.3-70B-Instruct", "openai/gpt-4o"} {
+			argv := []string{"gollm", "-m", model, "hi"}
+			opts, err := handleOpts(argv, len(argv))
+			if err != nil {
+				t.Fatalf("model %q: unexpected error: %v", model, err)
+			}
+			want := []modelOverride{{ProviderChatGPT, model}}
+			if !reflect.DeepEqual(opts.modelOverrides, want) {
+				t.Errorf("model %q: overrides = %v, want %v", model, opts.modelOverrides, want)
+			}
+			if len(opts.passthroughModels) != 0 {
+				t.Errorf("model %q: expected no passthroughModels, got %v", model, opts.passthroughModels)
+			}
+		}
+	})
+
+	t.Run("duplicate_model_flag_rejected", func(t *testing.T) {
+		argv := []string{"gollm", "-m", "a", "-m", "b", "hi"}
+		if _, err := handleOpts(argv, len(argv)); err == nil {
+			t.Error("expected error for duplicate -m with OPENAI_BASE_URL")
+		}
+	})
+
+	t.Run("interactive_and_raw_select_custom_endpoint", func(t *testing.T) {
+		for _, argv := range [][]string{{"gollm", "-i"}, {"gollm", "-r", "hi"}, {"gollm", "-c", "hi"}} {
+			opts, err := handleOpts(argv, len(argv))
+			if err != nil {
+				t.Fatalf("handleOpts(%v): unexpected error: %v", argv, err)
+			}
+			if !opts.customOpenAIEndpoint || !opts.useChatGPT || opts.providerDefaulted {
+				t.Errorf("handleOpts(%v): unexpected opts %+v", argv, opts)
+			}
+		}
+	})
+
+	t.Run("non_openai_provider_flags_rejected", func(t *testing.T) {
+		for _, flag := range []string{"-g", "-p", "-f", "-s", "-d", "-b"} {
+			argv := []string{"gollm", flag, "hi"}
+			_, err := handleOpts(argv, len(argv))
+			if err == nil {
+				t.Errorf("flag %s: expected error while OPENAI_BASE_URL is set", flag)
+			} else if !strings.Contains(err.Error(), "OPENAI_BASE_URL") {
+				t.Errorf("flag %s: error %q should mention OPENAI_BASE_URL", flag, err)
+			}
+		}
+		if _, err := handleOpts([]string{"gollm", "-g", "-s", "hi"}, 4); err == nil || !strings.Contains(err.Error(), "-g") {
+			t.Errorf("expected first offending flag -g in error, got %v", err)
+		}
+	})
+
+	t.Run("single_action_flags_allowed_with_provider_flags", func(t *testing.T) {
+		for _, argv := range [][]string{
+			{"gollm", "-g", "-h"},
+			{"gollm", "-b", "-t"},
+			{"gollm", "-i", "-b", "-h"},
+			{"gollm", "-s", "-v"},
+			{"gollm", "-f", "-lc"},
+		} {
+			opts, err := handleOpts(argv, len(argv))
+			if err != nil {
+				t.Errorf("handleOpts(%v): unexpected error %v", argv, err)
+			}
+			if !opts.singleAction() {
+				t.Errorf("handleOpts(%v): expected singleAction() to be true", argv)
+			}
+		}
+	})
+}
+
+func TestHandleOptsEffortFlag(t *testing.T) {
+	argv := []string{"gollm", "-r", "-e", "HIGH", "-m", "openai/gpt-6.2-sol"}
+	opts, err := handleOpts(argv, len(argv))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if opts.reasoningEffort != "high" {
+		t.Errorf("expected effort 'high', got %q", opts.reasoningEffort)
+	}
+	if opts.promptText != "" {
+		t.Errorf("expected no prompt, got %q", opts.promptText)
+	}
+
+	// the value of a trailing -e is not the prompt either
+	argv = []string{"gollm", "-c", "-e", "low"}
+	opts, err = handleOpts(argv, len(argv))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if opts.reasoningEffort != "low" || opts.promptText != "" {
+		t.Errorf("expected effort 'low' and no prompt, got %q and %q", opts.reasoningEffort, opts.promptText)
+	}
+
+	for _, argv := range [][]string{{"gollm", "-c", "-e"}, {"gollm", "-c", "-e", "hgih", "hello"}} {
+		if _, err := handleOpts(argv, len(argv)); err == nil {
+			t.Errorf("%v: expected an error", argv)
+		}
+	}
+}
+
+func TestPrintAPIKeys(t *testing.T) {
+	capture := func(fn func()) string {
+		t.Helper()
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Close()
+		stdout := os.Stdout
+		os.Stdout = w
+		defer func() { os.Stdout = stdout }()
+		fn()
+		w.Close()
+		os.Stdout = stdout
+		out, err := io.ReadAll(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(out)
+	}
+
+	t.Run("without_custom_endpoint", func(t *testing.T) {
+		t.Setenv(openAIBaseURLEnvVar, "")
+		out := capture(PrintAPIKeys)
+		if strings.Contains(out, "OPENAI_BASE_URL") {
+			t.Errorf("unexpected OPENAI_BASE_URL in output:\n%s", out)
+		}
+	})
+
+	t.Run("with_custom_endpoint_and_no_custom_key_or_model", func(t *testing.T) {
+		t.Setenv(openAIBaseURLEnvVar, "http://127.0.0.1:8080/v1")
+		t.Setenv(openAICustomAPIKeyEnvVar, "")
+		t.Setenv(openAIModelEnvVar, "")
+		out := capture(PrintAPIKeys)
+		if !strings.Contains(out, "OPENAI_BASE_URL is: http://127.0.0.1:8080/v1") {
+			t.Errorf("missing OPENAI_BASE_URL in output:\n%s", out)
+		}
+		if !strings.Contains(out, "OPENAI_CUSTOM_API_KEY is: (not set)") {
+			t.Errorf("missing unset OPENAI_CUSTOM_API_KEY in output:\n%s", out)
+		}
+		if strings.Contains(out, "OPENAI_MODEL") {
+			t.Errorf("unexpected OPENAI_MODEL in output:\n%s", out)
+		}
+	})
+
+	t.Run("with_custom_endpoint_key_and_model", func(t *testing.T) {
+		t.Setenv(openAIBaseURLEnvVar, "http://127.0.0.1:8080/v1")
+		t.Setenv(openAICustomAPIKeyEnvVar, "secret-token-1234")
+		t.Setenv(openAIModelEnvVar, "llm_auto-big")
+		out := capture(PrintAPIKeys)
+		if !strings.Contains(out, "OPENAI_BASE_URL is: http://127.0.0.1:8080/v1") {
+			t.Errorf("missing OPENAI_BASE_URL in output:\n%s", out)
+		}
+		if !strings.Contains(out, "OPENAI_CUSTOM_API_KEY is: ****1234") || strings.Contains(out, "secret-token") {
+			t.Errorf("OPENAI_CUSTOM_API_KEY not properly masked in output:\n%s", out)
+		}
+		if !strings.Contains(out, "OPENAI_MODEL is: llm_auto-big") {
+			t.Errorf("missing OPENAI_MODEL in output:\n%s", out)
+		}
+	})
 }

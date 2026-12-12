@@ -519,13 +519,16 @@ type CommandResult struct {
 
 // SessionState holds the current state of an interactive session
 type SessionState struct {
-	Provider      Provider
-	CurrentModel  string
-	History       []ChatMessage
-	AmnesiaMode   bool
-	ProxyMode     bool
-	ShowCitations bool
-	Passthrough   string // the -m pass-through model the session started on, "" otherwise
+	Provider       Provider
+	CurrentModel   string
+	History        []ChatMessage
+	AmnesiaMode    bool
+	ProxyMode      bool
+	ShowCitations  bool
+	Passthrough    string   // the -m pass-through model the session started on, "" otherwise
+	CustomEndpoint string   // OPENAI_BASE_URL when using a custom OpenAI-compatible endpoint, "" otherwise
+	CustomModels   []string // live models fetched from CustomEndpoint's /models endpoint
+	SessionID      string   // X-Session-Id sent on custom endpoint requests
 }
 
 // handleCommand processes user input and returns what action to take
@@ -574,12 +577,44 @@ func handleCommand(input string, state *SessionState) CommandResult {
 	if strings.HasPrefix(input, "/model ") {
 		parts := strings.SplitN(input, " ", 2)
 		if len(parts) == 2 {
+			arg := strings.TrimSpace(parts[1])
+			if state.CustomEndpoint != "" {
+				if arg == "" {
+					return CommandResult{Action: ActionError, Message: "*Specify a model number or name.* Use `/model` to list available models."}
+				}
+				if num, err := strconv.Atoi(arg); err == nil {
+					if len(state.CustomModels) == 0 {
+						return CommandResult{
+							Action:  ActionError,
+							Message: fmt.Sprintf("*No models loaded from `%s` yet.* Run `/model` first or use `/model <name>`.", state.CustomEndpoint),
+						}
+					}
+					if num < 1 || num > len(state.CustomModels) {
+						return CommandResult{
+							Action:  ActionError,
+							Message: fmt.Sprintf("*Invalid model number.* Use 1-%d", len(state.CustomModels)),
+						}
+					}
+					state.CurrentModel = state.CustomModels[num-1]
+					return CommandResult{
+						Action:     ActionSwitchModel,
+						Message:    fmt.Sprintf("*Switched to model:* `%s`", state.CurrentModel),
+						ModelIndex: num - 1,
+					}
+				}
+				state.CurrentModel = arg
+				return CommandResult{
+					Action:     ActionSwitchModel,
+					Message:    fmt.Sprintf("*Switched to model:* `%s`", state.CurrentModel),
+					ModelIndex: -1,
+				}
+			}
 			// A pass-through provider has no list to pick from, whatever was typed
 			availableModels := getAvailableModels(state.Provider)
 			if len(availableModels) == 0 {
 				return CommandResult{Action: ActionError, Message: noModelListMessage(state)}
 			}
-			num, err := strconv.Atoi(strings.TrimSpace(parts[1]))
+			num, err := strconv.Atoi(arg)
 			if err != nil || num < 1 || num > len(availableModels) {
 				return CommandResult{
 					Action:  ActionError,
@@ -597,9 +632,21 @@ func handleCommand(input string, state *SessionState) CommandResult {
 
 	// Provider commands
 	if input == "/provider" {
+		if state.CustomEndpoint != "" {
+			return CommandResult{
+				Action:  ActionError,
+				Message: fmt.Sprintf("*Provider switching is disabled while `%s` is set* (`%s`).\n\nUnset `%s` to switch between built-in providers.", openAIBaseURLEnvVar, state.CustomEndpoint, openAIBaseURLEnvVar),
+			}
+		}
 		return CommandResult{Action: ActionListProviders}
 	}
 	if strings.HasPrefix(input, "/provider ") {
+		if state.CustomEndpoint != "" {
+			return CommandResult{
+				Action:  ActionError,
+				Message: fmt.Sprintf("*Provider switching is disabled while `%s` is set* (`%s`).\n\nUnset `%s` to switch between built-in providers.", openAIBaseURLEnvVar, state.CustomEndpoint, openAIBaseURLEnvVar),
+			}
+		}
 		parts := strings.SplitN(input, " ", 2)
 		if len(parts) == 2 {
 			choices := providerChoices(state)
@@ -773,7 +820,7 @@ func getDefaultModel(provider Provider) string {
 
 // callChat calls the appropriate chat function for the provider
 // When proxyMode is true, all calls route through the LLM Proxy
-func callChat(provider Provider, history []ChatMessage, userInput string, model string, proxyMode bool, showCitations bool) (string, error) {
+func callChat(provider Provider, history []ChatMessage, userInput string, model string, proxyMode bool, showCitations bool, sessionID string) (string, error) {
 	if proxyMode {
 		return llmproxyChat(history, userInput, proxyModelName(provider, model), showCitations)
 	}
@@ -781,7 +828,7 @@ func callChat(provider Provider, history []ChatMessage, userInput string, model 
 	case ProviderClaude:
 		return claudeChat(history, userInput, model)
 	case ProviderChatGPT:
-		return chatGPTChat(history, userInput, model)
+		return chatGPTChat(history, userInput, model, sessionID)
 	case ProviderGemini:
 		return geminiChat(history, userInput, model)
 	case ProviderCerebras:
@@ -841,11 +888,41 @@ func saveConversation(filename string, history []ChatMessage, provider Provider,
 	return filename, nil
 }
 
+// formatCustomModelsList fetches the live model list for a custom endpoint,
+// updates state.CustomModels on success, and falls back to the last fetched
+// list with a stale-data warning if the refresh fails.
+func formatCustomModelsList(state *SessionState, fetch func() ([]string, error)) string {
+	models, err := fetch()
+	if err == nil {
+		state.CustomModels = models
+	} else if len(state.CustomModels) == 0 {
+		return fmt.Sprintf("*Could not list models from `%s`:* %v\n\nYou can still switch directly with `/model <name>`.", state.CustomEndpoint, err)
+	}
+	if len(state.CustomModels) == 0 {
+		return fmt.Sprintf("*No models reported by `%s`.* You can switch directly with `/model <name>`.", state.CustomEndpoint)
+	}
+	var sb strings.Builder
+	if err != nil {
+		sb.WriteString(fmt.Sprintf("*Could not refresh from `%s` (%v); showing the last list fetched.*\n\n", state.CustomEndpoint, err))
+	}
+	sb.WriteString(fmt.Sprintf("**Available models at %s:**\n\n", state.CustomEndpoint))
+	for i, m := range state.CustomModels {
+		marker := "  "
+		if m == state.CurrentModel {
+			marker = "→ "
+		}
+		sb.WriteString(fmt.Sprintf("%s%d\\. `%s`\n", marker, i+1, m))
+	}
+	sb.WriteString("\nUse `/model <number>` or `/model <name>` to switch (e.g., `/model 2`)")
+	return sb.String()
+}
+
 // InteractiveSession runs an interactive chat session with the selected model
 func InteractiveSession(o optionsStruct) {
 	// -m models take effect here, not while parsing arguments (see applyModelOverrides),
 	// and a pass-through model needs the proxy whatever the caller checked
 	applyModelOverrides(o)
+	prepareCustomOpenAIModel(o)
 	requireProxyForPassthrough(o)
 	requireKeyForDefaultedProvider(o)
 
@@ -853,8 +930,14 @@ func InteractiveSession(o optionsStruct) {
 	var currentModel string
 	// the pass-through model the session started on, if any, so /provider can return to it
 	var passthrough string
+	var customEndpoint string
+	var sessionID string
 
 	proxyMode := o.useLLMProxy
+	if o.customOpenAIEndpoint {
+		customEndpoint = getOpenAIBaseURL()
+		sessionID = newSessionID()
+	}
 
 	// Determine which provider to use: a pass-through model names its own (the
 	// prefix; the whole spec is the model name the proxy wants, see proxyModelName),
@@ -895,10 +978,14 @@ func InteractiveSession(o optionsStruct) {
 
 	// Render welcome header with markdown
 	providerLabel := string(provider)
-	if proxyMode {
+	sessionLine := ""
+	if customEndpoint != "" {
+		providerLabel = fmt.Sprintf("OpenAI-compatible (%s)", customEndpoint)
+		sessionLine = fmt.Sprintf("\n**Session:** `%s`", sessionID)
+	} else if proxyMode {
 		providerLabel += " (via proxy)"
 	}
-	welcomeHeader := fmt.Sprintf("# Interactive Chat\n\n**Provider:** %s\n**Model:** `%s`\n\n%s", providerLabel, currentModel, helpText)
+	welcomeHeader := fmt.Sprintf("# Interactive Chat\n\n**Provider:** %s\n**Model:** `%s`%s\n\n%s", providerLabel, currentModel, sessionLine, helpText)
 	RenderWithGlamourPtr(welcomeHeader)
 
 	var history []ChatMessage
@@ -911,13 +998,15 @@ func InteractiveSession(o optionsStruct) {
 	justRendered := true
 
 	state := &SessionState{
-		Provider:      provider,
-		CurrentModel:  currentModel,
-		History:       history,
-		AmnesiaMode:   amnesiaMode,
-		ProxyMode:     proxyMode,
-		ShowCitations: showCitations,
-		Passthrough:   passthrough,
+		Provider:       provider,
+		CurrentModel:   currentModel,
+		History:        history,
+		AmnesiaMode:    amnesiaMode,
+		ProxyMode:      proxyMode,
+		ShowCitations:  showCitations,
+		Passthrough:    passthrough,
+		CustomEndpoint: customEndpoint,
+		SessionID:      sessionID,
 	}
 
 	for {
@@ -962,6 +1051,11 @@ func InteractiveSession(o optionsStruct) {
 			continue
 
 		case ActionListModels:
+			if state.CustomEndpoint != "" {
+				RenderWithGlamourPtr(formatCustomModelsList(state, FetchOpenAIModelIDs))
+				justRendered = true
+				continue
+			}
 			availableModels := getAvailableModels(state.Provider)
 			if len(availableModels) == 0 {
 				RenderWithGlamourPtr(noModelListMessage(state))
@@ -1036,7 +1130,11 @@ func InteractiveSession(o optionsStruct) {
 				continue
 			}
 
-			savedPath, err := saveConversation(filename, state.History, state.Provider, state.CurrentModel)
+			saveProvider := state.Provider
+			if state.CustomEndpoint != "" {
+				saveProvider = Provider(fmt.Sprintf("OpenAI-compatible (%s)", state.CustomEndpoint))
+			}
+			savedPath, err := saveConversation(filename, state.History, saveProvider, state.CurrentModel)
 			if err != nil {
 				RenderWithGlamourPtr(fmt.Sprintf("*Error saving conversation:* %v", err))
 				justRendered = true
@@ -1060,7 +1158,7 @@ func InteractiveSession(o optionsStruct) {
 		// Start spinner while waiting for response
 		spinner := NewSpinner()
 		spinner.Start()
-		response, err := callChat(state.Provider, historyToSend, input, state.CurrentModel, state.ProxyMode, state.ShowCitations)
+		response, err := callChat(state.Provider, historyToSend, input, state.CurrentModel, state.ProxyMode, state.ShowCitations, state.SessionID)
 		spinner.Stop()
 
 		if err != nil {

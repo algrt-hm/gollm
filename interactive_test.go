@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -560,4 +561,117 @@ func TestHandleCommandModelPassthroughProvider(t *testing.T) {
 	if r := handleCommand(fmt.Sprintf("/provider %d", back), plain); r.Action != ActionError {
 		t.Errorf("expected an error for a provider number past the built-ins, got %v", r.Action)
 	}
+}
+
+func TestHandleCommandCustomEndpoint(t *testing.T) {
+	state := &SessionState{
+		Provider:       ProviderChatGPT,
+		CurrentModel:   "llm_auto-big",
+		CustomEndpoint: "http://127.0.0.1:8080/v1",
+		CustomModels:   []string{"kev-4b", "llm_auto-big", "llm_glm-5.3-flash-pp"},
+	}
+
+	if r := handleCommand("/model", state); r.Action != ActionListModels {
+		t.Errorf("/model: expected ActionListModels, got %v", r.Action)
+	}
+
+	// Switch by 1-based number from the live model list
+	if r := handleCommand("/model 3", state); r.Action != ActionSwitchModel || state.CurrentModel != "llm_glm-5.3-flash-pp" || r.ModelIndex != 2 {
+		t.Errorf("/model 3: got %+v model=%q", r, state.CurrentModel)
+	}
+
+	// Out-of-range number is rejected
+	if r := handleCommand("/model 99", state); r.Action != ActionError || !strings.Contains(r.Message, "Use 1-3") {
+		t.Errorf("/model 99: got %+v", r)
+	}
+
+	// Direct model name also works
+	if r := handleCommand("/model custom/other-model", state); r.Action != ActionSwitchModel || state.CurrentModel != "custom/other-model" {
+		t.Errorf("/model name: got %+v model=%q", r, state.CurrentModel)
+	}
+
+	// Provider switching is disabled while OPENAI_BASE_URL is set
+	for _, cmd := range []string{"/provider", "/provider 1"} {
+		if r := handleCommand(cmd, state); r.Action != ActionError || !strings.Contains(r.Message, "OPENAI_BASE_URL") {
+			t.Errorf("%s: expected error mentioning OPENAI_BASE_URL, got %+v", cmd, r)
+		}
+	}
+
+	// Empty model list + numeric index explains how to proceed
+	empty := &SessionState{
+		Provider:       ProviderChatGPT,
+		CurrentModel:   "llm_auto-big",
+		CustomEndpoint: "http://127.0.0.1:8080/v1",
+	}
+	if r := handleCommand("/model 1", empty); r.Action != ActionError || !strings.Contains(r.Message, "/model <name>") {
+		t.Errorf("empty list /model 1: got %+v", r)
+	}
+}
+
+func TestFormatCustomModelsList(t *testing.T) {
+	t.Run("fresh_list_updates_state", func(t *testing.T) {
+		state := &SessionState{
+			CurrentModel:   "llm_auto-big",
+			CustomEndpoint: "http://127.0.0.1:8080/v1",
+		}
+		out := formatCustomModelsList(state, func() ([]string, error) {
+			return []string{"kev-4b", "llm_auto-big"}, nil
+		})
+		if len(state.CustomModels) != 2 {
+			t.Fatalf("expected 2 cached models, got %v", state.CustomModels)
+		}
+		if strings.Contains(out, "Could not refresh") {
+			t.Errorf("fresh list should not show stale warning:\n%s", out)
+		}
+		if !strings.Contains(out, "→ 2\\. `llm_auto-big`") {
+			t.Errorf("expected current model marker in output:\n%s", out)
+		}
+	})
+
+	t.Run("stale_list_shows_warning_and_preserves_cache", func(t *testing.T) {
+		state := &SessionState{
+			CurrentModel:   "kev-4b",
+			CustomEndpoint: "http://127.0.0.1:8080/v1",
+			CustomModels:   []string{"kev-4b", "llm_auto-big"},
+		}
+		out := formatCustomModelsList(state, func() ([]string, error) {
+			return nil, errors.New("dial tcp: connection refused")
+		})
+		if !strings.Contains(out, "Could not refresh from `http://127.0.0.1:8080/v1` (dial tcp: connection refused); showing the last list fetched.") {
+			t.Errorf("expected stale-list warning in output:\n%s", out)
+		}
+		if !strings.Contains(out, "→ 1\\. `kev-4b`") || !strings.Contains(out, "2\\. `llm_auto-big`") {
+			t.Errorf("expected cached models in output:\n%s", out)
+		}
+	})
+
+	t.Run("error_with_empty_cache", func(t *testing.T) {
+		state := &SessionState{
+			CurrentModel:   "kev-4b",
+			CustomEndpoint: "http://127.0.0.1:8080/v1",
+		}
+		out := formatCustomModelsList(state, func() ([]string, error) {
+			return nil, errors.New("timeout")
+		})
+		if !strings.Contains(out, "Could not list models") || !strings.Contains(out, "timeout") {
+			t.Errorf("expected error message in output:\n%s", out)
+		}
+	})
+
+	t.Run("empty_list_from_server", func(t *testing.T) {
+		state := &SessionState{
+			CurrentModel:   "kev-4b",
+			CustomEndpoint: "http://127.0.0.1:8080/v1",
+			CustomModels:   []string{"old-model"},
+		}
+		out := formatCustomModelsList(state, func() ([]string, error) {
+			return []string{}, nil
+		})
+		if len(state.CustomModels) != 0 {
+			t.Errorf("expected cache cleared when server returns empty list, got %v", state.CustomModels)
+		}
+		if !strings.Contains(out, "No models reported") {
+			t.Errorf("expected empty-list message in output:\n%s", out)
+		}
+	})
 }

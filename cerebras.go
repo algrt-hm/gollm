@@ -7,6 +7,7 @@ import (
 
 	"github.com/openai/openai-go/v2"
 	"github.com/openai/openai-go/v2/option"
+	"github.com/openai/openai-go/v2/shared"
 )
 
 func CerebrasGenChatCompletionMock() *openai.ChatCompletion {
@@ -56,7 +57,8 @@ func CerebrasLowerWrapper(promptText string, mock bool) (*openai.ChatCompletion,
 		Messages: []openai.ChatCompletionMessageParamUnion{
 			openai.UserMessage(promptText),
 		},
-		Model: DefaultModels.Cerebras,
+		Model:           DefaultModels.Cerebras,
+		ReasoningEffort: shared.ReasoningEffort(reasoningEffort),
 	})
 
 	if err != nil {
@@ -83,8 +85,9 @@ func cerebrasChat(history []ChatMessage, userInput string, model string) (string
 	messages = append(messages, openai.UserMessage(userInput))
 
 	chatCompletion, err := client.Chat.Completions.New(context.TODO(), openai.ChatCompletionNewParams{
-		Messages: messages,
-		Model:    model,
+		Messages:        messages,
+		Model:           model,
+		ReasoningEffort: shared.ReasoningEffort(reasoningEffort),
 	})
 
 	if err != nil {

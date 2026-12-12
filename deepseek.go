@@ -7,6 +7,7 @@ import (
 
 	"github.com/openai/openai-go/v2"
 	"github.com/openai/openai-go/v2/option"
+	"github.com/openai/openai-go/v2/shared"
 )
 
 // DeepSeek API uses an OpenAI-compatible format.
@@ -47,7 +48,8 @@ func DeepseekLowerWrapper(promptText string, mock bool) (*openai.ChatCompletion,
 		Messages: []openai.ChatCompletionMessageParamUnion{
 			openai.UserMessage(promptText),
 		},
-		Model: DefaultModels.Deepseek,
+		Model:           DefaultModels.Deepseek,
+		ReasoningEffort: shared.ReasoningEffort(reasoningEffort),
 	})
 
 	if err != nil {
@@ -72,8 +74,9 @@ func deepseekChat(history []ChatMessage, userInput string, model string) (string
 	messages = append(messages, openai.UserMessage(userInput))
 
 	chatCompletion, err := client.Chat.Completions.New(context.TODO(), openai.ChatCompletionNewParams{
-		Messages: messages,
-		Model:    model,
+		Messages:        messages,
+		Model:           model,
+		ReasoningEffort: shared.ReasoningEffort(reasoningEffort),
 	})
 
 	if err != nil {

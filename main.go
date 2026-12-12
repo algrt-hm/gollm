@@ -42,11 +42,13 @@ type optionsStruct struct {
 	modelsImplied     bool // true when no model flags were given and all providers defaulted on
 	// true when -i or -r was given with no model flag, so the one provider was picked by
 	// GetPreferredProvider (the first with an API key) rather than named by the caller
-	providerDefaulted bool
-	bypassLLMProxy    bool
-	useLLMProxy       bool
-	rawMode           bool
-	interactive       bool
+	providerDefaulted    bool
+	bypassLLMProxy       bool
+	useLLMProxy          bool
+	customOpenAIEndpoint bool // true when OPENAI_BASE_URL is set (bypasses proxy & targets only that endpoint)
+	rawMode              bool
+	reasoningEffort      string // -e: sent as reasoning_effort; "" sends none
+	interactive          bool
 
 	printUsage          bool
 	printVersion        bool
@@ -75,6 +77,10 @@ const testingSuppressOutput = true
 // - markdown is printed as-is rather than rendered with glamour
 // - we don't need headers, footers or status lines
 var rawMode bool = false
+
+// reasoningEffort is the -e value, sent as reasoning_effort on OpenAI-protocol
+// requests (ChatGPT, Cerebras, DeepSeek, OPENAI_BASE_URL, anything through LLM Proxy); "" sends none
+var reasoningEffort string
 
 // version is set at build time via -ldflags "-X main.version=..."
 var version = "dev"
@@ -251,6 +257,12 @@ func PrintAPIKeys() {
 		maskAPIKey(getClaudeAPIKey()),
 		maskAPIKey(getDeepseekAPIKey()),
 	)
+	if baseURL := getOpenAIBaseURL(); baseURL != "" {
+		fmt.Printf("OPENAI_BASE_URL is: %s\nOPENAI_CUSTOM_API_KEY is: %s\n", baseURL, maskAPIKey(getOpenAICustomAPIKey()))
+		if model := getOpenAIModel(); model != "" {
+			fmt.Printf("OPENAI_MODEL is: %s\n", model)
+		}
+	}
 }
 
 // isDarkBackground reports whether a terminal background colour, as returned
@@ -366,6 +378,8 @@ options:
 -la	list Anthropic models
 -t	test API keys (shown masked, last four characters only)
 -r	raw mode: print only the response, as plain unrendered markdown (for scripts and pipes; one model, auto-selected like -i)
+-e	effort	reasoning effort: none, minimal, low, medium, high or xhigh (sent as reasoning_effort on
+	OpenAI-protocol requests: ChatGPT, Cerebras, DeepSeek, OPENAI_BASE_URL, and every model through LLM Proxy)
 
 model:
 -c	use ChatGPT
@@ -376,7 +390,8 @@ model:
 -d	use DeepSeek
 -m	provider/model	use a specific model, e.g. -m openai/gpt-6.2-sol (repeatable, one model per provider)
 	(providers: openai or chatgpt, anthropic or claude, gemini, cerebras, perplexity, deepseek;
-	any other, e.g. openrouter/openai/gpt-4o, goes through LLM Proxy as given)
+	any other, e.g. openrouter/openai/gpt-4o, goes through LLM Proxy as given;
+	with OPENAI_BASE_URL set, pass the endpoint's model ID directly, e.g. -m my-model)
 `
 	usage := fmt.Sprintf(usageFmt, "gollm")
 
@@ -405,6 +420,12 @@ model:
 		usage += "\nAPI keys should be set using the environment variables below:\n" + exports.String()
 	}
 
+	usage += "\nCustom OpenAI-compatible endpoint (set per command rather than exporting, as " + openAIBaseURLEnvVar + " bypasses LLM Proxy and refuses other providers):\n" +
+		"\n# Route this run to a custom endpoint (API key optional)\n" +
+		openAIBaseURLEnvVar + "=\"http://localhost:8080/v1\" gollm -m my-model \"prompt\"\n" +
+		"# Optional: " + openAIModelEnvVar + "=\"your-model-name\" (default model, overridden by -m)\n" +
+		"# Optional: " + openAICustomAPIKeyEnvVar + "=\"your-token\" (Bearer token if required; " + chatGPTApiKey + " is never sent there)\n"
+
 	setup := ""
 	apiKeyExtendo := "- You already have %s set\n"
 
@@ -415,9 +436,12 @@ model:
 	haveClaudeAPIKey := getClaudeAPIKey() != ""
 	haveDeepseekAPIKey := getDeepseekAPIKey() != ""
 	haveLLMProxyURL := os.Getenv(llmProxyURLEnvVar) != ""
+	haveOpenAIBaseURL := hasCustomOpenAIBaseURL()
+	haveOpenAIModel := getOpenAIModel() != ""
+	haveOpenAICustomAPIKey := getOpenAICustomAPIKey() != ""
 
 	// If we have any of the keys
-	if haveGeminiAPIKey || havePerplexityAPIKey || haveChatGPTAPIKey || haveCerebrasAPIKey || haveClaudeAPIKey || haveDeepseekAPIKey || haveLLMProxyURL {
+	if haveGeminiAPIKey || havePerplexityAPIKey || haveChatGPTAPIKey || haveCerebrasAPIKey || haveClaudeAPIKey || haveDeepseekAPIKey || haveLLMProxyURL || haveOpenAIBaseURL || haveOpenAIModel || haveOpenAICustomAPIKey {
 		setup += "\nSetup:\n"
 
 		if havePerplexityAPIKey {
@@ -446,6 +470,18 @@ model:
 
 		if haveLLMProxyURL {
 			setup += fmt.Sprintf(apiKeyExtendo, llmProxyURLEnvVar)
+		}
+
+		if haveOpenAIBaseURL {
+			setup += fmt.Sprintf(apiKeyExtendo, openAIBaseURLEnvVar)
+		}
+
+		if haveOpenAIModel {
+			setup += fmt.Sprintf(apiKeyExtendo, openAIModelEnvVar)
+		}
+
+		if haveOpenAICustomAPIKey {
+			setup += fmt.Sprintf(apiKeyExtendo, openAICustomAPIKeyEnvVar)
 		}
 
 	}
@@ -501,6 +537,7 @@ func callModels(o optionsStruct) {
 	// -m models take effect here, not while parsing arguments (see applyModelOverrides),
 	// and pass-through models need the proxy whatever the caller checked
 	applyModelOverrides(o)
+	prepareCustomOpenAIModel(o)
 	requireProxyForPassthrough(o)
 	requireKeyForDefaultedProvider(o)
 
@@ -544,8 +581,8 @@ func callModels(o optionsStruct) {
 		}
 	}
 
-	// Check we have API keys as required (skip when using proxy — proxy handles auth)
-	if !o.useLLMProxy {
+	// Check we have API keys as required (skip when using proxy or custom OPENAI_BASE_URL)
+	if !o.useLLMProxy && !o.customOpenAIEndpoint {
 		if o.useChatGPT && getChatGPTAPIKey() == "" {
 			Fatalf("Please set environment variable %s to use ChatGPT", chatGPTApiKey)
 		}
@@ -605,7 +642,11 @@ func callModels(o optionsStruct) {
 				output, err = ChatGPTWrapper(o.promptText, false, o.rawMode)
 			}
 			if err != nil {
-				fmt.Fprintf(os.Stderr, "ChatGPT failed: %v\n", err)
+				label := "ChatGPT"
+				if o.customOpenAIEndpoint {
+					label = string(DefaultModels.ChatGPT)
+				}
+				fmt.Fprintf(os.Stderr, "%s failed: %v\n", label, err)
 				return
 			}
 			renderAtomically(output)
@@ -782,9 +823,10 @@ func main() {
 
 	// various bits of functionality use the rawMode global so we update this here
 	rawMode = opts.rawMode
+	reasoningEffort = opts.reasoningEffort
 
-	// Proxy is on by default when LLM_PROXY_URL is set; -x bypasses it
-	if opts.bypassLLMProxy {
+	// Proxy is on by default when LLM_PROXY_URL is set; -x or OPENAI_BASE_URL bypasses it
+	if opts.bypassLLMProxy || opts.customOpenAIEndpoint {
 		opts.useLLMProxy = false
 	} else if os.Getenv(llmProxyURLEnvVar) != "" {
 		if CheckLLMProxyHealth() {
