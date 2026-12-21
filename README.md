@@ -215,7 +215,7 @@ Default models:
 - Perplexity: sonar-pro
 - ChatGPT: gpt-6.2-sol
 - Gemini: models/gemini-3.1-pro-preview
-- Cerebras: gpt-oss-120b
+- Cerebras: inkling-2-small
 - Claude: claude-opus-5-5
 - DeepSeek: deepseek-v4-pro
 ```

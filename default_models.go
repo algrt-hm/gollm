@@ -10,9 +10,9 @@ import (
 // https://inference-docs.cerebras.ai/models/overview
 // https://inference-docs.cerebras.ai/api-reference/models/list-models
 //
-// Available models (from API, 2026-07-21): gpt-oss-120b, zai-glm-4.7, gemma-4-31b
+// Available models (from API, 2026-12-20): inkling-2-small, qwen-3.8-27b, gpt-oss-120b
 
-const cerebrasModel = "gpt-oss-120b"
+const cerebrasModel = "inkling-2-small"
 
 // Where we store default model info
 var DefaultModels = struct {
@@ -33,7 +33,8 @@ var DefaultModels = struct {
 
 // AvailableModels lists models available for each provider in interactive mode
 // (verified against each provider's models API / docs on 2026-07-21;
-// gpt-6.2-sol and claude-opus-5-5 confirmed on the live model lists 2026-11-22)
+// gpt-6.2-sol and claude-opus-5-5 confirmed on the live model lists 2026-11-22;
+// Cerebras models confirmed on the live API 2026-12-20)
 var AvailableModels = struct {
 	Claude     []string
 	ChatGPT    []string
@@ -70,9 +71,9 @@ var AvailableModels = struct {
 		"models/gemini-2.5-flash",
 	},
 	Cerebras: []string{
+		"inkling-2-small",
+		"qwen-3.8-27b",
 		"gpt-oss-120b",
-		"zai-glm-4.7",
-		"gemma-4-31b",
 	},
 	Perplexity: []string{
 		"sonar-pro",
