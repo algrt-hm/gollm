@@ -2,11 +2,11 @@
 
 PROJECT = gollm
 BINARY = $(PROJECT)
-SOURCES = $(wildcard *.go)
 
 # Default target:
-# Build only if sources are newer than binary
-$(BINARY): $(SOURCES)
+# Always hand off to `go build`; its build cache skips work when nothing
+# (sources, go.mod/go.sum, version stamp) has changed.
+$(BINARY): FORCE
 	go build -ldflags "-X main.version=$$(git describe --tags --always --dirty)" -o $(BINARY) .
 
 help:
@@ -54,3 +54,5 @@ build-macos-amd64:
 
 build-windows:
 	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o ./bin/$(PROJECT)-windows-amd64.exe *.go
+
+FORCE:
