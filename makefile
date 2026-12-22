@@ -3,11 +3,18 @@
 PROJECT = gollm
 BINARY = $(PROJECT)
 
+# The Go toolchain. On hansolo (FreeBSD) pkg installs it as go125; on a Mac
+# there is only a plain `go`. GOCMD picks whichever is there at recipe time, as
+# a backticked shell command because POSIX make has no portable conditional.
+# `make GO=<name>` forces a particular toolchain.
+GO = go125
+GOCMD = `command -v $(GO) >/dev/null 2>&1 && echo $(GO) || echo go`
+
 # Default target:
 # Always hand off to `go build`; its build cache skips work when nothing
 # (sources, go.mod/go.sum, version stamp) has changed.
 $(BINARY): FORCE
-	go build -ldflags "-X main.version=$$(git describe --tags --always --dirty)" -o $(BINARY) .
+	$(GOCMD) build -ldflags "-X main.version=$$(git describe --tags --always --dirty)" -o $(BINARY) .
 
 help:
 	@echo "make        - Build (if needed) and run gollm"
@@ -20,21 +27,21 @@ help:
 build: $(BINARY)
 
 update:
-	go get -u github.com/openai/openai-go
-	go get -u github.com/google/generative-ai-go/genai
-	go get -u "github.com/anthropics/anthropic-sdk-go"
+	$(GOCMD) get -u github.com/openai/openai-go
+	$(GOCMD) get -u github.com/google/generative-ai-go/genai
+	$(GOCMD) get -u "github.com/anthropics/anthropic-sdk-go"
 
 code:
 	code .
 
 test-verbose:
-	go test -v
+	$(GOCMD) test -v
 
 test:
-	go test
+	$(GOCMD) test
 
 fmt:
-	gofmt -w .
+	$(GOCMD) fmt ./...
 
 release:
 	./scripts/release.sh
@@ -42,17 +49,17 @@ release:
 build-all-platforms: build-linux build-macos build-windows
 
 build-linux:
-	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o ./bin/$(PROJECT)-linux-amd64 *.go
+	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 $(GOCMD) build -o ./bin/$(PROJECT)-linux-amd64 *.go
 
 build-macos: build-macos-arm64 build-macos-amd64
 
 build-macos-arm64:
-	CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -o ./bin/$(PROJECT)-darwin-arm64 *.go
+	CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 $(GOCMD) build -o ./bin/$(PROJECT)-darwin-arm64 *.go
 
 build-macos-amd64:
-	CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -o ./bin/$(PROJECT)-darwin-amd64 *.go
+	CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 $(GOCMD) build -o ./bin/$(PROJECT)-darwin-amd64 *.go
 
 build-windows:
-	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o ./bin/$(PROJECT)-windows-amd64.exe *.go
+	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 $(GOCMD) build -o ./bin/$(PROJECT)-windows-amd64.exe *.go
 
 FORCE:
