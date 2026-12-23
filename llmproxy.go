@@ -11,6 +11,7 @@ import (
 
 	"github.com/openai/openai-go/v2"
 	"github.com/openai/openai-go/v2/option"
+	"github.com/openai/openai-go/v2/packages/respjson"
 	"github.com/openai/openai-go/v2/shared"
 )
 
@@ -24,6 +25,7 @@ var providerProxyPrefix = map[Provider]string{
 	ProviderCerebras:   "cerebras",
 	ProviderPerplexity: "perplexity",
 	ProviderDeepseek:   "deepseek",
+	ProviderMoonshot:   "moonshot",
 }
 
 // proxyModelName transforms a provider + model into a proxy-prefixed model name
@@ -106,11 +108,7 @@ func LLMProxyLowerWrapper(promptText string, mock bool, model string) (*openai.C
 	}
 
 	var httpResp *http.Response
-	reqOpts := []option.RequestOption{option.WithResponseInto(&httpResp)}
-	// Only OpenAI itself takes prompt_cache_options; the proxy passes it through.
-	if upstream, ok := strings.CutPrefix(model, "openai/"); ok {
-		reqOpts = append(reqOpts, oneShotCacheOptions(upstream)...)
-	}
+	reqOpts := append(proxyCacheOptions(model, false), option.WithResponseInto(&httpResp))
 	client := openai.NewClient(option.WithAPIKey("not-needed"), option.WithBaseURL(getLLMProxyURL()))
 	chatCompletion, err := client.Chat.Completions.New(context.TODO(), openai.ChatCompletionNewParams{
 		Messages: []openai.ChatCompletionMessageParamUnion{
@@ -128,9 +126,9 @@ func LLMProxyLowerWrapper(promptText string, mock bool, model string) (*openai.C
 }
 
 // extractCitations pulls Perplexity's citations field out of an OpenAI-compatible
-// response; the SDK has no field for it but keeps unknown fields in JSON.ExtraFields
-func extractCitations(c *openai.ChatCompletion) []string {
-	raw := c.JSON.ExtraFields["citations"].Raw()
+// response or stream chunk; the SDK has no field for it but keeps unknown fields in JSON.ExtraFields
+func extractCitations(extra map[string]respjson.Field) []string {
+	raw := extra["citations"].Raw()
 	if raw == "" || raw == "null" {
 		return nil
 	}
@@ -143,44 +141,15 @@ func extractCitations(c *openai.ChatCompletion) []string {
 }
 
 // llmproxyChat handles interactive chat with conversation history
-func llmproxyChat(history []ChatMessage, userInput string, model string, showCitations bool) (string, error) {
-	client := openai.NewClient(option.WithAPIKey("not-needed"), option.WithBaseURL(getLLMProxyURL()))
-
-	// Build messages array from history
-	var messages []openai.ChatCompletionMessageParamUnion
-	for _, msg := range history {
-		if msg.Role == "user" {
-			messages = append(messages, openai.UserMessage(msg.Content))
-		} else {
-			messages = append(messages, openai.AssistantMessage(msg.Content))
-		}
-	}
-	// Add current user message
-	messages = append(messages, openai.UserMessage(userInput))
-
-	chatCompletion, err := client.Chat.Completions.New(context.TODO(), openai.ChatCompletionNewParams{
-		Messages:        messages,
-		Model:           model,
-		ReasoningEffort: shared.ReasoningEffort(reasoningEffort),
-	})
-
-	if err != nil {
-		return "", fmt.Errorf("API error: %w", err)
-	}
-
-	if len(chatCompletion.Choices) == 0 {
-		return "", fmt.Errorf("no response from model")
-	}
+func llmproxyChat(history []ChatMessage, userInput string, model string, showCitations bool, onText func(string)) (chatReply, error) {
+	client := openai.NewClient(append(proxyCacheOptions(model, chatResends), option.WithAPIKey("not-needed"), option.WithBaseURL(getLLMProxyURL()))...)
 
 	// Citations come back only from Perplexity-backed models, whichever upstream
 	// served them (perplexity/… or e.g. openrouter/perplexity/…), so look for them
 	// on every response rather than by provider name
-	content := chatCompletion.Choices[0].Message.Content
-	if showCitations {
-		content = appendCitations(content, extractCitations(chatCompletion))
-	}
-
-	return content, nil
+	return citedChat(onText, showCitations, func(onText func(string, []string)) (chatReply, []string, error) {
+		return openAIChat(client, history, userInput, model, "", onText)
+	})
 }
 
 // LLMProxyWrapperForProvider wraps a call through the proxy for a specific provider
@@ -201,7 +170,7 @@ func LLMProxyWrapperForProvider(providerName string, promptText string, model st
 	// Like the direct Perplexity path, append citations to the displayed output.
 	// They come back only from Perplexity-backed models, whichever upstream served
 	// them (perplexity/… or e.g. openrouter/perplexity/…), so look on every response
-	content := appendCitations(c.Choices[0].Message.Content, extractCitations(c))
+	content := appendCitations(c.Choices[0].Message.Content, extractCitations(c.JSON.ExtraFields))
 
 	if raw {
 		return content, nil

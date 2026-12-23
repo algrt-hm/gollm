@@ -60,34 +60,10 @@ func DeepseekLowerWrapper(promptText string, mock bool) (*openai.ChatCompletion,
 }
 
 // deepseekChat handles interactive chat with conversation history
-func deepseekChat(history []ChatMessage, userInput string, model string) (string, error) {
+func deepseekChat(history []ChatMessage, userInput string, model string, onText func(string)) (chatReply, error) {
 	client := openai.NewClient(option.WithAPIKey(GetDeepseekAPIKeyOrBail()), option.WithBaseURL(deepseekBaseURL))
-
-	var messages []openai.ChatCompletionMessageParamUnion
-	for _, msg := range history {
-		if msg.Role == "user" {
-			messages = append(messages, openai.UserMessage(msg.Content))
-		} else {
-			messages = append(messages, openai.AssistantMessage(msg.Content))
-		}
-	}
-	messages = append(messages, openai.UserMessage(userInput))
-
-	chatCompletion, err := client.Chat.Completions.New(context.TODO(), openai.ChatCompletionNewParams{
-		Messages:        messages,
-		Model:           model,
-		ReasoningEffort: shared.ReasoningEffort(reasoningEffort),
-	})
-
-	if err != nil {
-		return "", fmt.Errorf("API error: %w", err)
-	}
-
-	if len(chatCompletion.Choices) == 0 {
-		return "", fmt.Errorf("no response from model")
-	}
-
-	return chatCompletion.Choices[0].Message.Content, nil
+	reply, _, err := openAIChat(client, history, userInput, model, "", onCitedText(onText, false))
+	return reply, err
 }
 
 // DeepseekWrapper is the top-level function for Deepseek

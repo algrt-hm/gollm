@@ -11,8 +11,10 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
+	"github.com/charmbracelet/x/ansi"
 	"golang.org/x/term"
 )
 
@@ -91,6 +93,7 @@ func (s *Spinner) Stop() {
 // input history (Up/Down), and standard terminal editing shortcuts.
 type MultilineReader struct {
 	fd      int
+	in      *bufio.Reader // kept between prompts, as it may hold what was typed ahead
 	history []string
 	histIdx int
 	saved   string // saved current input when browsing history
@@ -100,20 +103,8 @@ type MultilineReader struct {
 func NewMultilineReader() *MultilineReader {
 	return &MultilineReader{
 		fd: int(os.Stdin.Fd()),
+		in: bufio.NewReader(os.Stdin),
 	}
-}
-
-// cursorPos returns the display line and column for a cursor position in the buffer
-func cursorPos(buf []rune, cursor int) (line, col int) {
-	for i := 0; i < cursor && i < len(buf); i++ {
-		if buf[i] == '\n' {
-			line++
-			col = 0
-		} else {
-			col++
-		}
-	}
-	return
 }
 
 // lineStart returns the buffer index of the start of the line containing the cursor
@@ -136,24 +127,111 @@ func lineEnd(buf []rune, cursor int) int {
 	return len(buf)
 }
 
-// redraw clears the input area and redraws the buffer, positioning the terminal
-// cursor to match the buffer cursor. prevCurLine is the display line the terminal
-// cursor was on before this call. Returns the new cursor display line.
-func (r *MultilineReader) redraw(buf []rune, cursor int, prevCurLine int) int {
-	curLine, curCol := cursorPos(buf, cursor)
-	lines := strings.Split(string(buf), "\n")
+// inputLayout is where the input goes on screen: its rows, without their prefixes, and
+// the row and column of the cursor
+type inputLayout struct {
+	rows     []string
+	row, col int
+}
+
+// inputPrefix is the width of "> " and of the "  " that later rows start with
+const inputPrefix = 2
+
+// layoutInput lays the input out for a terminal of this width, wrapping between words.
+// It does the wrapping itself, as a terminal doesn't say on which row it put something.
+func layoutInput(buf []rune, cursor int, width int) inputLayout {
+	// the last column is left free for the cursor
+	limit := max(width-inputPrefix-1, 1)
+	var l inputLayout
+	start := 0
+	addRow := func(end int) {
+		if cursor >= start && (cursor < end || cursor == end && (end == len(buf) || buf[end] == '\n')) {
+			l.row, l.col = len(l.rows), min(inputWidth(buf[start:cursor]), limit)
+		}
+		// spaces between words may run past the edge: they aren't shown there
+		var row strings.Builder
+		col := 0
+		for _, r := range buf[start:end] {
+			text, w := inputRune(r)
+			if col+w > limit && r == ' ' {
+				break
+			}
+			row.WriteString(text)
+			col += w
+		}
+		l.rows = append(l.rows, row.String())
+		start = end
+	}
+
+	col, wordStart := 0, 0
+	for i, r := range buf {
+		if r == '\n' {
+			addRow(i)
+			start, col, wordStart = i+1, 0, i+1
+			continue
+		}
+		_, w := inputRune(r)
+		if r != ' ' && col+w > limit && i > start {
+			if wordStart > start {
+				addRow(wordStart)
+				col = inputWidth(buf[start:i])
+			}
+			// the word is longer than a row, or what is left of the row it was moved
+			// to is too narrow for this character
+			if col+w > limit && i > start {
+				addRow(i)
+				col = 0
+			}
+		}
+		col += w
+		if r == ' ' {
+			wordStart = i + 1
+		}
+	}
+	addRow(len(buf))
+	return l
+}
+
+// inputRune is how a character of the input is shown, and its width
+func inputRune(r rune) (string, int) {
+	switch {
+	case r == '\t':
+		return "    ", 4
+	case r >= ' ' && r < 0x7f:
+		return string(r), 1
+	case unicode.IsControl(r):
+		return "\ufffd", 1 // sent as it is, it could move the cursor
+	}
+	return string(r), ansi.StringWidth(string(r))
+}
+
+func inputWidth(rs []rune) int {
+	width := 0
+	for _, r := range rs {
+		_, w := inputRune(r)
+		width += w
+	}
+	return width
+}
+
+// drawInput returns what to print to replace the input on screen, whose cursor is
+// cursorRow rows below its first row, and the cursor's new row. Input with more rows
+// than the terminal is shown in part, around the cursor. When done is set all of it is
+// printed instead, with the cursor left at its end.
+func drawInput(l inputLayout, cursorRow int, height int, done bool) (string, int) {
+	first, last := 0, len(l.rows)
+	if !done && last > height {
+		first = min(l.row, last-height)
+		last = first + height
+	}
 
 	var out strings.Builder
-
-	// Move terminal cursor to start of input area
-	if prevCurLine > 0 {
-		fmt.Fprintf(&out, "\033[%dA", prevCurLine)
+	if cursorRow > 0 {
+		fmt.Fprintf(&out, "\033[%dA", cursorRow)
 	}
 	out.WriteString("\r\033[J") // column 0, clear to end of screen
-
-	// Print all lines with prompt/continuation prefixes
-	for i, line := range lines {
-		if i > 0 {
+	for i := first; i < last; i++ {
+		if i > first {
 			out.WriteString("\r\n")
 		}
 		if i == 0 {
@@ -161,18 +239,16 @@ func (r *MultilineReader) redraw(buf []rune, cursor int, prevCurLine int) int {
 		} else {
 			out.WriteString("  ")
 		}
-		out.WriteString(line)
+		out.WriteString(l.rows[i])
 	}
-
-	// Position terminal cursor at the buffer cursor location
-	lastLine := len(lines) - 1
-	if lastLine > curLine {
-		fmt.Fprintf(&out, "\033[%dA", lastLine-curLine)
+	if done {
+		return out.String(), last - 1
 	}
-	fmt.Fprintf(&out, "\r\033[%dC", curCol+2) // +2 for "> " or "  " prefix
-
-	fmt.Print(out.String())
-	return curLine
+	if up := last - 1 - l.row; up > 0 {
+		fmt.Fprintf(&out, "\033[%dA", up)
+	}
+	fmt.Fprintf(&out, "\r\033[%dC", inputPrefix+l.col)
+	return out.String(), l.row - first
 }
 
 // ReadMultiline reads multiline input from the terminal with full line editing.
@@ -212,7 +288,19 @@ func (r *MultilineReader) ReadMultiline() (string, error) {
 
 	var buf []rune
 	cursor := 0
-	curLine := 0 // display line the terminal cursor is on
+	curRow := 0    // row of the input the terminal cursor is on
+	dirty := false // the input on screen is out of date
+
+	draw := func(done bool) {
+		width, height, ok := stdoutSize()
+		if !ok {
+			width, height = 80, 24
+		}
+		var out string
+		out, curRow = drawInput(layoutInput(buf, cursor, width), curRow, height, done)
+		fmt.Print(out)
+		dirty = false
+	}
 
 	r.histIdx = len(r.history)
 	r.saved = ""
@@ -220,22 +308,20 @@ func (r *MultilineReader) ReadMultiline() (string, error) {
 	// readByte reads a single byte; ok is false on read error/EOF so callers
 	// can abandon a partially-read sequence instead of spinning on zero bytes
 	readByte := func() (byte, bool) {
-		b := make([]byte, 1)
-		n, err := os.Stdin.Read(b)
-		if err != nil || n == 0 {
-			return 0, false
-		}
-		return b[0], true
+		b, err := r.in.ReadByte()
+		return b, err == nil
 	}
 
 	for {
-		b := make([]byte, 1)
-		_, err := os.Stdin.Read(b)
+		// text pasted in arrives in large pieces: draw once for each
+		if dirty && r.in.Buffered() == 0 {
+			draw(false)
+		}
+
+		char, err := r.in.ReadByte()
 		if err != nil {
 			return string(buf), err
 		}
-
-		char := b[0]
 
 		switch {
 		case char == 0x1b: // ESC - start of escape sequence
@@ -261,7 +347,7 @@ func (r *MultilineReader) ReadMultiline() (string, error) {
 								r.histIdx--
 								buf = []rune(r.history[r.histIdx])
 								cursor = len(buf)
-								curLine = r.redraw(buf, cursor, curLine)
+								dirty = true
 							}
 						case 'B': // Down - history next
 							if r.histIdx < len(r.history) {
@@ -272,48 +358,48 @@ func (r *MultilineReader) ReadMultiline() (string, error) {
 									buf = []rune(r.history[r.histIdx])
 								}
 								cursor = len(buf)
-								curLine = r.redraw(buf, cursor, curLine)
+								dirty = true
 							}
 						case 'C': // Right
 							if cursor < len(buf) {
 								cursor++
-								curLine = r.redraw(buf, cursor, curLine)
+								dirty = true
 							}
 						case 'D': // Left
 							if cursor > 0 {
 								cursor--
-								curLine = r.redraw(buf, cursor, curLine)
+								dirty = true
 							}
 						case 'H': // Home
 							start := lineStart(buf, cursor)
 							if cursor != start {
 								cursor = start
-								curLine = r.redraw(buf, cursor, curLine)
+								dirty = true
 							}
 						case 'F': // End
 							end := lineEnd(buf, cursor)
 							if cursor != end {
 								cursor = end
-								curLine = r.redraw(buf, cursor, curLine)
+								dirty = true
 							}
 						case '~': // Extended keys
 							switch string(params) {
 							case "3": // Delete
 								if cursor < len(buf) {
 									buf = append(buf[:cursor], buf[cursor+1:]...)
-									curLine = r.redraw(buf, cursor, curLine)
+									dirty = true
 								}
 							case "1": // Home (alternate)
 								start := lineStart(buf, cursor)
 								if cursor != start {
 									cursor = start
-									curLine = r.redraw(buf, cursor, curLine)
+									dirty = true
 								}
 							case "4": // End (alternate)
 								end := lineEnd(buf, cursor)
 								if cursor != end {
 									cursor = end
-									curLine = r.redraw(buf, cursor, curLine)
+									dirty = true
 								}
 							}
 						}
@@ -332,18 +418,19 @@ func (r *MultilineReader) ReadMultiline() (string, error) {
 					start := lineStart(buf, cursor)
 					if cursor != start {
 						cursor = start
-						curLine = r.redraw(buf, cursor, curLine)
+						dirty = true
 					}
 				case 'F': // End
 					end := lineEnd(buf, cursor)
 					if cursor != end {
 						cursor = end
-						curLine = r.redraw(buf, cursor, curLine)
+						dirty = true
 					}
 				}
 			}
 
 		case char == 0x04: // Ctrl+D - submit
+			draw(true)
 			fmt.Print("\r\n")
 			result := string(buf)
 			if strings.TrimSpace(result) != "" {
@@ -352,6 +439,7 @@ func (r *MultilineReader) ReadMultiline() (string, error) {
 			return result, nil
 
 		case char == 0x03: // Ctrl+C - cancel
+			draw(true)
 			fmt.Print("^C\r\n")
 			return "", nil
 
@@ -359,14 +447,14 @@ func (r *MultilineReader) ReadMultiline() (string, error) {
 			start := lineStart(buf, cursor)
 			if cursor != start {
 				cursor = start
-				curLine = r.redraw(buf, cursor, curLine)
+				dirty = true
 			}
 
 		case char == 0x05: // Ctrl+E - end of line
 			end := lineEnd(buf, cursor)
 			if cursor != end {
 				cursor = end
-				curLine = r.redraw(buf, cursor, curLine)
+				dirty = true
 			}
 
 		case char == 0x15: // Ctrl+U - clear to start of line
@@ -374,7 +462,7 @@ func (r *MultilineReader) ReadMultiline() (string, error) {
 			if cursor > start {
 				buf = append(buf[:start], buf[cursor:]...)
 				cursor = start
-				curLine = r.redraw(buf, cursor, curLine)
+				dirty = true
 			}
 
 		case char == 0x17: // Ctrl+W - delete word backward
@@ -390,13 +478,14 @@ func (r *MultilineReader) ReadMultiline() (string, error) {
 				}
 				if cursor < end {
 					buf = append(buf[:cursor], buf[end:]...)
-					curLine = r.redraw(buf, cursor, curLine)
+					dirty = true
 				}
 			}
 
 		case char == '\r' || char == '\n': // Enter
 			trimmed := strings.TrimSpace(string(buf))
 			if isImmediateCommand(trimmed) {
+				draw(true)
 				fmt.Print("\r\n")
 				result := string(buf)
 				if strings.TrimSpace(result) != "" {
@@ -409,13 +498,13 @@ func (r *MultilineReader) ReadMultiline() (string, error) {
 			copy(buf[cursor+1:], buf[cursor:])
 			buf[cursor] = '\n'
 			cursor++
-			curLine = r.redraw(buf, cursor, curLine)
+			dirty = true
 
 		case char == 0x7f || char == 0x08: // Backspace
 			if cursor > 0 {
 				buf = append(buf[:cursor-1], buf[cursor:]...)
 				cursor--
-				curLine = r.redraw(buf, cursor, curLine)
+				dirty = true
 			}
 
 		default: // Regular character (possibly the first byte of a multi-byte UTF-8 sequence)
@@ -452,7 +541,7 @@ func (r *MultilineReader) ReadMultiline() (string, error) {
 			copy(buf[cursor+1:], buf[cursor:])
 			buf[cursor] = ch
 			cursor++
-			curLine = r.redraw(buf, cursor, curLine)
+			dirty = true
 		}
 	}
 }
@@ -504,6 +593,7 @@ const (
 	ActionSwitchProvider                      // Switch to a different provider
 	ActionSave                                // Save conversation
 	ActionCite                                // Toggle citation display
+	ActionThinking                            // List or set the thinking level
 	ActionEmpty                               // Empty input, ignore
 	ActionError                               // Error occurred
 )
@@ -529,6 +619,7 @@ type SessionState struct {
 	CustomEndpoint string   // OPENAI_BASE_URL when using a custom OpenAI-compatible endpoint, "" otherwise
 	CustomModels   []string // live models fetched from CustomEndpoint's /models endpoint
 	SessionID      string   // X-Session-Id sent on custom endpoint requests
+	Thinking       string   // reasoning_effort sent with each message (/thinking, or -t at the start), "" for the model's default
 }
 
 // handleCommand processes user input and returns what action to take
@@ -598,14 +689,14 @@ func handleCommand(input string, state *SessionState) CommandResult {
 					state.CurrentModel = state.CustomModels[num-1]
 					return CommandResult{
 						Action:     ActionSwitchModel,
-						Message:    fmt.Sprintf("*Switched to model:* `%s`", state.CurrentModel),
+						Message:    switchedMessage(state, fmt.Sprintf("*Switched to model:* `%s`", state.CurrentModel)),
 						ModelIndex: num - 1,
 					}
 				}
 				state.CurrentModel = arg
 				return CommandResult{
 					Action:     ActionSwitchModel,
-					Message:    fmt.Sprintf("*Switched to model:* `%s`", state.CurrentModel),
+					Message:    switchedMessage(state, fmt.Sprintf("*Switched to model:* `%s`", state.CurrentModel)),
 					ModelIndex: -1,
 				}
 			}
@@ -624,10 +715,15 @@ func handleCommand(input string, state *SessionState) CommandResult {
 			state.CurrentModel = availableModels[num-1]
 			return CommandResult{
 				Action:     ActionSwitchModel,
-				Message:    fmt.Sprintf("*Switched to model:* `%s`", state.CurrentModel),
+				Message:    switchedMessage(state, fmt.Sprintf("*Switched to model:* `%s`", state.CurrentModel)),
 				ModelIndex: num - 1,
 			}
 		}
+	}
+
+	// Thinking level
+	if arg, ok := strings.CutPrefix(input, "/thinking"); ok && (arg == "" || arg[0] == ' ') {
+		return handleThinking(strings.TrimSpace(arg), state)
 	}
 
 	// Provider commands
@@ -672,7 +768,7 @@ func handleCommand(input string, state *SessionState) CommandResult {
 			state.CurrentModel = newModel
 			return CommandResult{
 				Action:        ActionSwitchProvider,
-				Message:       fmt.Sprintf("*Switched to provider:* **%s**\n*Model:* `%s`", state.Provider, state.CurrentModel),
+				Message:       switchedMessage(state, fmt.Sprintf("*Switched to provider:* **%s**\n*Model:* `%s`", state.Provider, state.CurrentModel)),
 				ProviderIndex: num - 1,
 			}
 		}
@@ -723,6 +819,7 @@ const (
 	ProviderCerebras   Provider = "Cerebras"
 	ProviderPerplexity Provider = "Perplexity"
 	ProviderDeepseek   Provider = "DeepSeek"
+	ProviderMoonshot   Provider = "Moonshot"
 )
 
 // AllProviders lists all available providers
@@ -733,6 +830,15 @@ var AllProviders = []Provider{
 	ProviderCerebras,
 	ProviderPerplexity,
 	ProviderDeepseek,
+	ProviderMoonshot,
+}
+
+// OnRequestProviders are called only when asked for, by flag or with -m; a run
+// with no model flag calls all the others. This list is the one place that is
+// decided: handleOpts, the help text and the missing-key messages all read it.
+var OnRequestProviders = []Provider{
+	ProviderGemini,
+	ProviderPerplexity,
 }
 
 // ProviderPreference defines the order of preference for auto-selecting a provider
@@ -741,6 +847,7 @@ var ProviderPreference = []Provider{
 	ProviderClaude,
 	ProviderChatGPT,
 	ProviderDeepseek,
+	ProviderMoonshot,
 	ProviderGemini,
 	ProviderPerplexity,
 	ProviderCerebras,
@@ -761,6 +868,8 @@ func hasAPIKey(provider Provider) bool {
 		return getPerplexityAPIKey() != ""
 	case ProviderDeepseek:
 		return getDeepseekAPIKey() != ""
+	case ProviderMoonshot:
+		return getMoonshotAPIKey() != ""
 	default:
 		return false
 	}
@@ -793,6 +902,8 @@ func getAvailableModels(provider Provider) []string {
 		return AvailableModels.Perplexity
 	case ProviderDeepseek:
 		return AvailableModels.Deepseek
+	case ProviderMoonshot:
+		return AvailableModels.Moonshot
 	default:
 		return nil
 	}
@@ -813,32 +924,37 @@ func getDefaultModel(provider Provider) string {
 		return DefaultModels.Perplexity
 	case ProviderDeepseek:
 		return DefaultModels.Deepseek
+	case ProviderMoonshot:
+		return DefaultModels.Moonshot
 	default:
 		return ""
 	}
 }
 
 // callChat calls the appropriate chat function for the provider
-// When proxyMode is true, all calls route through the LLM Proxy
-func callChat(provider Provider, history []ChatMessage, userInput string, model string, proxyMode bool, showCitations bool, sessionID string) (string, error) {
+// When proxyMode is true, all calls route through the LLM Proxy.
+// The reply is streamed: onText gets the text so far each time there is more.
+func callChat(provider Provider, history []ChatMessage, userInput string, model string, proxyMode bool, showCitations bool, sessionID string, onText func(string)) (chatReply, error) {
 	if proxyMode {
-		return llmproxyChat(history, userInput, proxyModelName(provider, model), showCitations)
+		return llmproxyChat(history, userInput, proxyModelName(provider, model), showCitations, onText)
 	}
 	switch provider {
 	case ProviderClaude:
-		return claudeChat(history, userInput, model)
+		return claudeChat(history, userInput, model, onText)
 	case ProviderChatGPT:
-		return chatGPTChat(history, userInput, model, sessionID)
+		return chatGPTChat(history, userInput, model, sessionID, onText)
 	case ProviderGemini:
-		return geminiChat(history, userInput, model)
+		return geminiChat(history, userInput, model, onText)
 	case ProviderCerebras:
-		return cerebrasChat(history, userInput, model)
+		return cerebrasChat(history, userInput, model, onText)
 	case ProviderPerplexity:
-		return perplexityChat(history, userInput, model, showCitations)
+		return perplexityChat(history, userInput, model, showCitations, onText)
 	case ProviderDeepseek:
-		return deepseekChat(history, userInput, model)
+		return deepseekChat(history, userInput, model, onText)
+	case ProviderMoonshot:
+		return moonshotChat(history, userInput, model, onText)
 	default:
-		return "", fmt.Errorf("unknown provider: %s", provider)
+		return chatReply{}, fmt.Errorf("unknown provider: %s", provider)
 	}
 }
 
@@ -917,8 +1033,12 @@ func formatCustomModelsList(state *SessionState, fetch func() ([]string, error))
 	return sb.String()
 }
 
-// InteractiveSession runs an interactive chat session with the selected model
-func InteractiveSession(o optionsStruct) {
+// startInteractive does what an interactive session does before its welcome
+// header, for InteractiveSession and for a dry run alike: it applies the -m
+// models, exits if the chat cannot go ahead, and picks the provider and model
+// the chat starts on. passthrough is the pass-through model the session
+// starts on, if any, so /provider can return to it.
+func startInteractive(o optionsStruct) (provider Provider, model string, passthrough string) {
 	// -m models take effect here, not while parsing arguments (see applyModelOverrides),
 	// and a pass-through model needs the proxy whatever the caller checked
 	applyModelOverrides(o)
@@ -926,10 +1046,38 @@ func InteractiveSession(o optionsStruct) {
 	requireProxyForPassthrough(o)
 	requireKeyForDefaultedProvider(o)
 
-	var provider Provider
-	var currentModel string
-	// the pass-through model the session started on, if any, so /provider can return to it
-	var passthrough string
+	// Determine which provider to use: a pass-through model names its own (the
+	// prefix; the whole spec is the model name the proxy wants, see proxyModelName),
+	// otherwise the first selected provider in AllProviders order
+	switch selected := o.selectedProviders(); {
+	case len(o.passthroughModels) > 0:
+		passthrough = o.passthroughModels[0]
+		return passthroughProvider(passthrough), passthrough, passthrough
+	case len(selected) > 0:
+		return selected[0], getDefaultModel(selected[0]), ""
+	default:
+		Fatalf("No model selected for interactive mode")
+	}
+	return "", "", ""
+}
+
+// askModel sends one message to the session's model at its thinking level, with the
+// chat so far unless memory is off. onText gets the reply so far as it streams in.
+func askModel(state *SessionState, input string, onText func(string)) (chatReply, error) {
+	var history []ChatMessage
+	if !state.AmnesiaMode {
+		history = state.History
+	}
+	// the clients read these from globals; -t sets the level for one-shot runs
+	reasoningEffort = state.Thinking
+	chatResends = !state.AmnesiaMode
+	return callChat(state.Provider, history, input, state.CurrentModel, state.ProxyMode, state.ShowCitations, state.SessionID, onText)
+}
+
+// InteractiveSession runs an interactive chat session with the selected model
+func InteractiveSession(o optionsStruct) {
+	provider, currentModel, passthrough := startInteractive(o)
+
 	var customEndpoint string
 	var sessionID string
 
@@ -939,22 +1087,9 @@ func InteractiveSession(o optionsStruct) {
 		sessionID = newSessionID()
 	}
 
-	// Determine which provider to use: a pass-through model names its own (the
-	// prefix; the whole spec is the model name the proxy wants, see proxyModelName),
-	// otherwise the first selected provider in AllProviders order
-	switch selected := o.selectedProviders(); {
-	case len(o.passthroughModels) > 0:
-		passthrough = o.passthroughModels[0]
-		currentModel = passthrough
-		provider = passthroughProvider(passthrough)
-	case len(selected) > 0:
-		provider = selected[0]
-		currentModel = getDefaultModel(provider)
-	default:
-		Fatalf("No model selected for interactive mode")
-	}
+	wrapText = true
 
-	// Help text for commands (reused in welcome and /help)
+	// Help text for commands
 	helpText := `**Input:**
 - ` + "`Enter`" + ` - add a new line (multiline input)
 - ` + "`Ctrl+D`" + ` - send message to model
@@ -973,41 +1108,38 @@ func InteractiveSession(o optionsStruct) {
 - ` + "`/model <number>`" + ` - switch to a different model
 - ` + "`/provider`" + ` - list available providers
 - ` + "`/provider <number>`" + ` - switch to a different provider
+- ` + "`/thinking`" + ` - list the thinking levels the model takes
+- ` + "`/thinking <level>`" + ` - set the thinking level, by number or name (` + "`default`" + ` leaves it to the model)
 - ` + "`/cite`" + ` - toggle citation display in Perplexity responses
 - ` + "`/save`" + ` - save conversation to markdown file`
 
-	// Render welcome header with markdown
-	providerLabel := string(provider)
-	sessionLine := ""
-	if customEndpoint != "" {
-		providerLabel = fmt.Sprintf("OpenAI-compatible (%s)", customEndpoint)
-		sessionLine = fmt.Sprintf("\n**Session:** `%s`", sessionID)
-	} else if proxyMode {
-		providerLabel += " (via proxy)"
-	}
-	welcomeHeader := fmt.Sprintf("# Interactive Chat\n\n**Provider:** %s\n**Model:** `%s`%s\n\n%s", providerLabel, currentModel, sessionLine, helpText)
-	RenderWithGlamourPtr(welcomeHeader)
-
-	var history []ChatMessage
-	mlReader := NewMultilineReader()
 	// Memory (chat history sent to the model) and Perplexity citations are both
 	// on by default; /memory and /cite toggle them off
-	amnesiaMode := false
-	showCitations := true
-	// Track if we just rendered something with glamour (which adds its own trailing newline)
-	justRendered := true
-
 	state := &SessionState{
 		Provider:       provider,
 		CurrentModel:   currentModel,
-		History:        history,
-		AmnesiaMode:    amnesiaMode,
+		AmnesiaMode:    false,
 		ProxyMode:      proxyMode,
-		ShowCitations:  showCitations,
+		ShowCitations:  true,
 		Passthrough:    passthrough,
 		CustomEndpoint: customEndpoint,
 		SessionID:      sessionID,
+		Thinking:       o.reasoningEffort,
 	}
+
+	// a -t level the model does not take would fail every message
+	thinkingLine := dropInvalidThinking(state)
+
+	fmt.Print(chatHeader(state, textWidth(), uiPalette()))
+	if thinkingLine != "" {
+		RenderWithGlamourPtr(thinkingLine)
+	} else {
+		fmt.Println()
+	}
+
+	mlReader := NewMultilineReader()
+	// Track if we just rendered something with glamour (which adds its own trailing newline)
+	justRendered := true
 
 	for {
 		if justRendered {
@@ -1041,6 +1173,11 @@ func InteractiveSession(o optionsStruct) {
 			continue
 
 		case ActionMemory:
+			RenderWithGlamourPtr(result.Message)
+			justRendered = true
+			continue
+
+		case ActionThinking:
 			RenderWithGlamourPtr(result.Message)
 			justRendered = true
 			continue
@@ -1115,8 +1252,7 @@ func InteractiveSession(o optionsStruct) {
 
 		case ActionSave:
 			fmt.Print("Enter filename (will be saved to $HOME if no path given): ")
-			lineReader := bufio.NewReader(os.Stdin)
-			filename, err := lineReader.ReadString('\n')
+			filename, err := mlReader.in.ReadString('\n')
 			if err != nil {
 				RenderWithGlamourPtr("*Error reading filename.*")
 				justRendered = true
@@ -1149,29 +1285,28 @@ func InteractiveSession(o optionsStruct) {
 			// Not a command — send to LLM
 		}
 
-		// Get response from model (use empty history if amnesia mode is on)
-		var historyToSend []ChatMessage
-		if !state.AmnesiaMode {
-			historyToSend = state.History
-		}
-
-		// Start spinner while waiting for response
+		// Show a spinner until the reply starts to arrive, then the reply as it does
 		spinner := NewSpinner()
 		spinner.Start()
-		response, err := callChat(state.Provider, historyToSend, input, state.CurrentModel, state.ProxyMode, state.ShowCitations, state.SessionID)
-		spinner.Stop()
+		reply := newLiveReply(spinner.Stop)
+		asked := time.Now()
+		response, err := askModel(state, input, reply.Update)
 
 		if err != nil {
+			// what arrived stays on screen, but the exchange isn't kept in the history
+			reply.Abandon()
 			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 			continue
 		}
 
 		// Add to history (still track it even in amnesia mode, in case user toggles back)
 		state.History = append(state.History, ChatMessage{Role: "user", Content: input})
-		state.History = append(state.History, ChatMessage{Role: "assistant", Content: response})
+		state.History = append(state.History, ChatMessage{Role: "assistant", Content: response.Text})
 
-		// Display response with markdown rendering
-		RenderWithGlamourPtr(response)
+		reply.Finish(response.Text)
+		if !rawMode {
+			fmt.Print(paintText(uiPalette().muted, replyStatus(time.Since(asked).Seconds(), response)) + "\n\n")
+		}
 		justRendered = true
 	}
 }

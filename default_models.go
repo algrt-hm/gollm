@@ -22,19 +22,22 @@ var DefaultModels = struct {
 	Cerebras   string
 	Claude     string
 	Deepseek   string
+	Moonshot   string
 }{
 	Perplexity: "sonar-pro",
 	Gemini:     "models/gemini-3.1-pro-preview",
 	ChatGPT:    "gpt-6.2-sol",
 	Cerebras:   cerebrasModel,
-	Claude:     "claude-opus-5-5",
+	Claude:     "claude-opus-5-6",
 	Deepseek:   "deepseek-v4-pro",
+	Moonshot:   "kimi-k3.1-pro",
 }
 
 // AvailableModels lists models available for each provider in interactive mode
 // (verified against each provider's models API / docs on 2026-07-21;
 // gpt-6.2-sol and claude-opus-5-5 confirmed on the live model lists 2026-11-22;
-// Cerebras models confirmed on the live API 2026-12-20)
+// claude-opus-5-6 confirmed through LLM Proxy 2026-12-23;
+// Cerebras models confirmed on the live API 2026-12-20, Moonshot's 2026-12-23)
 var AvailableModels = struct {
 	Claude     []string
 	ChatGPT    []string
@@ -42,8 +45,10 @@ var AvailableModels = struct {
 	Cerebras   []string
 	Perplexity []string
 	Deepseek   []string
+	Moonshot   []string
 }{
 	Claude: []string{
+		"claude-opus-5-6",
 		"claude-opus-5-5",
 		"claude-opus-5",
 		"claude-sonnet-5",
@@ -84,5 +89,10 @@ var AvailableModels = struct {
 	Deepseek: []string{
 		"deepseek-v4-pro",
 		"deepseek-v4-flash",
+	},
+	Moonshot: []string{
+		"kimi-k3.1-pro",
+		"kimi-k3.1-pro-highspeed",
+		"kimi-k3",
 	},
 }

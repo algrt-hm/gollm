@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"strings"
 	"time"
 )
 
@@ -235,10 +237,10 @@ func CallPerplexityAPI(promptText string, mock bool) (string, time.Duration, err
 }
 
 // perplexityChat handles interactive chat with conversation history
-func perplexityChat(history []ChatMessage, userInput string, model string, showCitations bool) (string, error) {
+func perplexityChat(history []ChatMessage, userInput string, model string, showCitations bool, onText func(string)) (chatReply, error) {
 	key := os.Getenv("PERPLEXITY_API_KEY")
 	if key == "" {
-		return "", fmt.Errorf("PERPLEXITY_API_KEY not set")
+		return chatReply{}, fmt.Errorf("PERPLEXITY_API_KEY not set")
 	}
 	url := "https://api.perplexity.ai/chat/completions"
 
@@ -261,7 +263,7 @@ func perplexityChat(history []ChatMessage, userInput string, model string, showC
 		ReturnRelatedQuestions: false,
 		SearchRecencyFilter:    "month",
 		TopK:                   0,
-		Stream:                 false,
+		Stream:                 true,
 		PresencePenalty:        0,
 		FrequencyPenalty:       1,
 		WebSearchOptions: WebSearchOptions{
@@ -271,12 +273,12 @@ func perplexityChat(history []ChatMessage, userInput string, model string, showC
 
 	payloadBytes, err := json.Marshal(requestPayload)
 	if err != nil {
-		return "", fmt.Errorf("failed to marshal request: %w", err)
+		return chatReply{}, fmt.Errorf("failed to marshal request: %w", err)
 	}
 
 	req, err := http.NewRequest("POST", url, bytes.NewReader(payloadBytes))
 	if err != nil {
-		return "", fmt.Errorf("failed to create request: %w", err)
+		return chatReply{}, fmt.Errorf("failed to create request: %w", err)
 	}
 
 	req.Header.Add("Authorization", fmt.Sprintf("Bearer %s", key))
@@ -284,37 +286,79 @@ func perplexityChat(history []ChatMessage, userInput string, model string, showC
 
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("request failed: %w", err)
+		return chatReply{}, fmt.Errorf("request failed: %w", err)
 	}
 	defer res.Body.Close()
 
 	if res.StatusCode != 200 {
 		body, _ := io.ReadAll(res.Body)
-		return "", fmt.Errorf("API error (status %d): %s", res.StatusCode, string(body))
+		return chatReply{}, fmt.Errorf("API error (status %d): %s", res.StatusCode, string(body))
 	}
 
-	body, err := io.ReadAll(res.Body)
-	if err != nil {
-		return "", fmt.Errorf("failed to read response: %w", err)
+	return citedChat(onText, showCitations, func(onText func(string, []string)) (chatReply, []string, error) {
+		return readPerplexityStream(res.Body, onText)
+	})
+}
+
+// readPerplexityStream reads a streamed reply (server-sent events, one JSON chunk
+// each), passing the text so far to onText. Every chunk carries the citations.
+func readPerplexityStream(body io.Reader, onText func(string, []string)) (chatReply, []string, error) {
+	var content strings.Builder
+	var citations []string
+	var in, total int64
+	lines := bufio.NewScanner(body)
+	lines.Buffer(nil, 16<<20) // a chunk repeats all the search results
+	for lines.Scan() {
+		data, ok := strings.CutPrefix(lines.Text(), "data:")
+		data = strings.TrimSpace(data)
+		if !ok || data == "" || data == "[DONE]" {
+			continue
+		}
+		var chunk struct {
+			PerplexityResponse
+			Error json.RawMessage `json:"error"`
+		}
+		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
+			return chatReply{}, nil, fmt.Errorf("failed to parse response: %w", err)
+		}
+		if len(chunk.Error) > 0 && string(chunk.Error) != "null" {
+			return chatReply{}, nil, fmt.Errorf("API error: %s", chunk.Error)
+		}
+		if chunk.Usage.TotalTokens > 0 {
+			in, total = int64(chunk.Usage.PromptTokens), int64(chunk.Usage.TotalTokens)
+		}
+		if len(chunk.Citations) > 0 {
+			citations = chunk.Citations
+		}
+		if len(chunk.Choices) > 0 && chunk.Choices[0].Delta.Content != "" {
+			content.WriteString(chunk.Choices[0].Delta.Content)
+			onText(content.String(), citations)
+		}
 	}
-
-	var response PerplexityResponse
-	if err := json.Unmarshal(body, &response); err != nil {
-		return "", fmt.Errorf("failed to parse response: %w", err)
+	if err := lines.Err(); err != nil {
+		return chatReply{}, nil, fmt.Errorf("failed to read response: %w", err)
 	}
-
-	if len(response.Choices) == 0 {
-		return "", fmt.Errorf("no response from model")
+	if content.Len() == 0 {
+		return chatReply{}, nil, fmt.Errorf("no response from model")
 	}
+	return newChatReply(content.String(), in, 0, total), citations, nil
+}
 
-	content := response.Choices[0].Message.Content
+// citationMarkerRe matches a citation marker, e.g. [1]
+var citationMarkerRe = regexp.MustCompile(`\[(\d+)\]`)
 
-	// Format citations like non-interactive mode (FmtModelResponse)
-	if showCitations {
-		content = appendCitations(content, response.Citations)
+// footnoteMarkers rewrites citation markers as markdown footnotes: [1] to [^1]
+func footnoteMarkers(content string) string {
+	return citationMarkerRe.ReplaceAllString(content, "[^$1]")
+}
+
+// footnoteDefinitions is what the footnotes made by footnoteMarkers refer to
+func footnoteDefinitions(citations []string) string {
+	var b strings.Builder
+	for idx, citation := range citations {
+		fmt.Fprintf(&b, "[^%d]: %s\n", idx+1, citation)
 	}
-
-	return content, nil
+	return b.String()
 }
 
 // appendCitations rewrites [n] markers as markdown footnotes and appends the
@@ -324,13 +368,9 @@ func appendCitations(content string, citations []string) string {
 		return content
 	}
 
-	re := regexp.MustCompile(`\[(\d+)\]`)
-	content = re.ReplaceAllString(content, "[^$1]")
+	content = footnoteMarkers(content)
 
-	content += "\n\n"
-	for idx, citation := range citations {
-		content += fmt.Sprintf("[^%d]: %s\n", idx+1, citation)
-	}
+	content += "\n\n" + footnoteDefinitions(citations)
 
 	content += "\n\nCitations:\n\n"
 	for idx, citation := range citations {

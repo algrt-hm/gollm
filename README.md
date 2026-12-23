@@ -2,7 +2,7 @@
 
 ## What is `gollm`?
 
-gollm is a simple tool that connects your terminal to powerful AI models like OpenAI's ChatGPT, Google's Gemini, Anthropic's Claude, Perplexity, Cerebras, and DeepSeek
+gollm is a simple tool that connects your terminal to powerful AI models like OpenAI's ChatGPT, Google's Gemini, Anthropic's Claude, Perplexity, Cerebras, DeepSeek, and Moonshot's Kimi
 
 ## Why use `gollm`?
 
@@ -14,16 +14,17 @@ gollm is a simple tool that connects your terminal to powerful AI models like Op
 
 Use the `-i` flag for multi-turn conversations with a single model:
 
-- `gollm -i` - Interactive chat (auto-selects provider: Claude > ChatGPT > DeepSeek > Gemini > Perplexity > Cerebras)
-- `gollm -i -c` - Interactive chat with ChatGPT
+- `gollm -i` - Interactive chat (auto-selects provider: Claude > ChatGPT > DeepSeek > Moonshot > Gemini > Perplexity > Cerebras)
+- `gollm -i -o` - Interactive chat with ChatGPT (or `gollm -i --openai`: each provider flag has a long form, and `--chatgpt` and `--claude` work too)
 - `gollm -i -g` - Interactive chat with Gemini
-- `gollm -i -f` - Interactive chat with Cerebras
-- `gollm -i -s` - Interactive chat with Claude
+- `gollm -i -c` - Interactive chat with Cerebras
+- `gollm -i -a` - Interactive chat with Claude
 - `gollm -i -p` - Interactive chat with Perplexity
 - `gollm -i -d` - Interactive chat with DeepSeek
+- `gollm -i --moonshot` - Interactive chat with Moonshot (Kimi)
 - `gollm -i -m openai/gpt-5.4` - Interactive chat with a specific model (see `-m` under Usage)
 - `gollm -i -m openrouter/openai/gpt-4o-mini` - Interactive chat with a model gollm has no client for, through LLM Proxy
-- `gollm -i -x -c` - Interactive chat with ChatGPT, bypassing LLM Proxy
+- `gollm -i -b -o` - Interactive chat with ChatGPT, bypassing LLM Proxy
 - `OPENAI_BASE_URL="http://localhost:8080/v1" gollm -i -m my-model` - Interactive chat against a custom OpenAI-compatible endpoint (`/model` queries `/v1/models` live)
 
 ![Interactive mode screenshot](./doc/gollm_interactive_screen.png)
@@ -62,10 +63,16 @@ Once in interactive mode, you can use these commands:
 | `/model <number>` | Switch to a different model (e.g., `/model 2`) |
 | `/provider` | List available providers (shows which have API keys configured; when the session started on a `-m` pass-through model, that model is listed too, so you can switch back to it) |
 | `/provider <number>` | Switch to a different provider (e.g., `/provider 3`) |
+| `/thinking` | List the thinking levels the current model takes, with the one in use marked |
+| `/thinking <level>` | Set the thinking level by number or name (e.g., `/thinking high`); `default` sends no level, so the model uses its own, shown in brackets where known, e.g. `default (medium)`. Starts at `-t` if given. Switching to a model that doesn't take the current level puts it back to `default`. Not available for Gemini, or for Claude and Perplexity without LLM Proxy |
 | `/cite` | Toggle citation display in Perplexity responses (on by default) |
 | `/save` | Save conversation to a markdown file (prompts for filename) |
 
-Note: Interactive mode requires a single model. A spinner is shown while waiting for model responses.
+Note: Interactive mode requires a single model. Replies are streamed: a spinner is shown until the first text arrives, then the rendered reply grows as the model writes it. A model that refuses to stream is asked again without streaming, and its reply appears in one piece. Through LLM Proxy, chat messages are never answered from its response cache, which only serves requests that aren't streamed. Under each reply is the time it took, the tokens out (the reply and any thinking) and in (your message with the chat history; `cached` is the part the provider read from its prompt cache, at a lower price), and the speed: tokens out over the whole wait, from sending to the last word. Lines are wrapped between words, at up to 100 columns; code, tables and URLs are left whole. If a reply fails partway, what arrived stays on screen but isn't kept in the chat history.
+
+### Appearance
+
+Markdown is shown in your terminal's own 16 colours. Set `NO_COLOR=1` for bold, italics and underlining only, or `GLAMOUR_STYLE` to use a [glamour](https://github.com/charmbracelet/glamour) style instead: a name (`dark`, `light`, `dracula`, ...) or the path of a style JSON file. This applies to one-off prompts too.
 
 ## Building / downloading
 
@@ -93,7 +100,7 @@ You run the `gollm` command followed by your question or instruction. For exampl
 gollm "Please tell me a little about yourself"
 ```
 
-The prompt will be sent to any LLMs you have API keys set up for and the responses will be printed as they come back.
+The prompt will be sent to every default provider you have an API key set up for, and the responses will be printed as they come back. Some providers are only called when you ask for them, by flag or with `-m`: the end of `gollm -h` (copied under Usage below) lists which.
 
 Or you can send text from another command to gollm:
 
@@ -104,12 +111,12 @@ cat my_document.txt | gollm "Summarize this text"
 By way of a more advanced example:
 
 ```sh
-(printf "Please generate a commit message based on this diff\n\n---\n\n"; git status -v) | gollm -r -c
+(printf "Please generate a commit message based on this diff\n\n---\n\n"; git status -v) | gollm -r -o
 ```
 
 (Note: You'll need to set it up first, which involves getting API keys from the AI providers.)
 
-If you only want to use one provider, you can specify that with flags (`-c` for ChatGPT, `-s` for Claude, and so on; see Usage below), and `-m provider/model` picks a specific model:
+If you only want to use one provider, you can specify that with flags (`-o` for ChatGPT, `-a` for Claude, and so on; see Usage below), and `-m provider/model` picks a specific model:
 
 ```sh
 gollm -m openai/gpt-5.4 "Please tell me a little about yourself"
@@ -117,14 +124,25 @@ gollm -m anthropic/claude-sonnet-5 -m deepseek/deepseek-v4-flash "Compare notes"
 gollm -m openrouter/openai/gpt-4o-mini "Please tell me a little about yourself"
 ```
 
-The prefix is the provider: the LLM Proxy names (`openai`, `anthropic`, `gemini`, `cerebras`, `perplexity`, `deepseek`) or gollm's own (`chatgpt`, `claude`, …), in any case. `-m` can be repeated for different providers, but only one model per provider per run. A model that isn't in gollm's list is still sent, with a note on stderr. Any other prefix (`openrouter/…` in the last example) is sent to LLM Proxy as given, so it needs `LLM_PROXY_URL` set and the proxy running; without it gollm says why it stopped.
+The prefix is the provider: the LLM Proxy names (`openai`, `anthropic`, `gemini`, `cerebras`, `perplexity`, `deepseek`, `moonshot`) or gollm's own (`chatgpt`, `claude`, …), in any case. `-m` can be repeated for different providers, but only one model per provider per run. A model that isn't in gollm's list is still sent, with a note on stderr. Any other prefix (`openrouter/…` in the last example) is sent to LLM Proxy as given, so it needs `LLM_PROXY_URL` set and the proxy running; without it gollm says why it stopped.
+
+### Dry run
+
+Add `--dry-run` to see what a command would do without calling any model: the prompt (its first line and size, piped input included), the route (LLM Proxy, direct, or `OPENAI_BASE_URL`), each model it would call and the API key it would use, the reasoning effort and any provider that won't get it, and the providers skipped for want of a key:
+
+```sh
+cat my_document.txt | gollm --dry-run --thinking high "Summarize this text"
+gollm --dry-run -i -m openrouter/openai/gpt-4o-mini
+```
+
+A dry run makes the same checks as the real run, and stops with the same message (and exit status) if one fails. The one request it sends is LLM Proxy's health check, because that check decides the route. It never asks a custom endpoint's `/models`. With `-i` it describes the chat without starting it, and with `-lg`, `-lo` or `-la` it says where the list would come from. With no prompt it reports that gollm would ask for one, rather than waiting for you to type it.
 
 ### Custom OpenAI-compatible endpoints
 
 Set `OPENAI_BASE_URL` to target any OpenAI-compatible server (e.g. `llama-swap`, `llama.cpp`, vLLM, Ollama, LM Studio) for a run. It automatically bypasses `LLM_PROXY_URL`, targets only that endpoint, uses SSE streaming with an `X-Session-Id` header, and never forwards `OPENAI_API_KEY` (set `OPENAI_CUSTOM_API_KEY` if the custom endpoint needs a Bearer token). Pass the server's model ID directly with `-m`, or set `OPENAI_MODEL` as the default (if neither is given and the server advertises a single model on `/models`, gollm picks it automatically):
 
 ```sh
-OPENAI_BASE_URL="http://localhost:8080/v1" gollm -lc
+OPENAI_BASE_URL="http://localhost:8080/v1" gollm -lo
 OPENAI_BASE_URL="http://localhost:8080/v1" gollm -m llm_auto-big "Please tell me a little about yourself"
 OPENAI_BASE_URL="http://localhost:8080/v1" OPENAI_MODEL="llm_auto-big" gollm -i
 ```
@@ -136,7 +154,7 @@ f-commit-pls () {
         (
                 printf "Please generate a commit message based on this diff. The format should be a single sentence followed by more detail in bullet points. Please do not use markdown apart from bullet points. Please do not use any formatting except backticks and bullet points which are fine. The end of a bullet point should not have a full-stop (period) at the end. The end of the title of the commit should not have a full-stop (period) at the end.\n\n---\n\n"
                 git status -v
-        ) | gollm -r -c
+        ) | gollm -r -o
 }
 ```
 
@@ -146,29 +164,32 @@ f-commit-pls () {
 gollm [options] [model]
 
 options:
--h	show (this) help
--v	show version
--i	interactive chat mode (requires single model, auto-selects first available)
--x	bypass LLM Proxy (proxy is used automatically when LLM_PROXY_URL is set)
--lg	list Gemini models
--lc	list OpenAI models
--la	list Anthropic models
--t	test API keys (shown masked, last four characters only)
--r	raw mode: print only the response, as plain unrendered markdown (for scripts and pipes; one model, auto-selected like -i)
--e	effort	reasoning effort: none, minimal, low, medium, high or xhigh (sent as reasoning_effort on
-	OpenAI-protocol requests: ChatGPT, Cerebras, DeepSeek, OPENAI_BASE_URL, and every model through LLM Proxy)
+-h, --help                  show (this) help
+-v, --version               show version
+-i, --interactive           interactive chat mode (requires single model, auto-selects first available)
+-b, --bypass                bypass LLM Proxy (proxy is used automatically when LLM_PROXY_URL is set)
+-lg, --list-gemini          list Gemini models
+-lo, --list-openai          list OpenAI models
+-la, --list-anthropic       list Anthropic models
+-r, --raw                   raw mode: print only the response, as plain unrendered markdown (for scripts and pipes; one model, auto-selected like -i)
+-t, --thinking level        thinking level: none, minimal, low, medium, high, xhigh or max (sent as reasoning_effort on
+                            OpenAI-protocol requests: ChatGPT, Cerebras, DeepSeek, Moonshot, OPENAI_BASE_URL, and every model through LLM Proxy)
+--dry-run                   show which models would be called, by which route and with what prompt, but call none
+--api-keys                  show your API keys (masked, last four characters only)
+--doctor                    check your setup: API keys, LLM Proxy, internet connection, and how to use a custom endpoint
 
 model:
--c	use ChatGPT
--g	use Gemini
--f	use Cerebras
--p	use Perplexity
--s	use Claude
--d	use DeepSeek
--m	provider/model	use a specific model, e.g. -m openai/gpt-6.2-sol (repeatable, one model per provider)
-	(providers: openai or chatgpt, anthropic or claude, gemini, cerebras, perplexity, deepseek;
-	any other, e.g. openrouter/openai/gpt-4o, goes through LLM Proxy as given;
-	with OPENAI_BASE_URL set, pass the endpoint's model ID directly, e.g. -m my-model)
+-o, --openai                use ChatGPT
+-g, --gemini                use Gemini (not called unless asked for, here or with -m)
+-c, --cerebras              use Cerebras
+-p, --perplexity            use Perplexity (not called unless asked for, here or with -m)
+-a, --anthropic             use Claude
+-d, --deepseek              use DeepSeek
+--moonshot                  use Moonshot (Kimi)
+-m, --model provider/model  use a specific model, e.g. -m openai/gpt-6.2-sol (repeatable, one model per provider)
+                            (providers: openai or chatgpt, anthropic or claude, gemini, cerebras, perplexity, deepseek, moonshot;
+                            any other, e.g. openrouter/openai/gpt-4o, goes through LLM Proxy as given;
+                            with OPENAI_BASE_URL set, pass the endpoint's model ID directly, e.g. -m my-model)
 
 API keys should be set using the environment variables below:
 
@@ -190,34 +211,22 @@ export ANTHROPIC_API_KEY="your Anthropic API key here"
 # For DeepSeek
 export DEEPSEEK_API_KEY="your DeepSeek API key here"
 
-# For LLM Proxy (proxy enabled automatically when set, -x to bypass)
+# For Moonshot (Kimi)
+export MOONSHOT_API_KEY="your Moonshot API key here"
+
+# For LLM Proxy (proxy enabled automatically when set, -b to bypass)
 export LLM_PROXY_URL="http://localhost:8000/v1"
 
-Custom OpenAI-compatible endpoint (set per command rather than exporting, as OPENAI_BASE_URL bypasses LLM Proxy and refuses other providers):
-
-# Route this run to a custom endpoint (API key optional)
-OPENAI_BASE_URL="http://localhost:8080/v1" gollm -m my-model "prompt"
-# Optional: OPENAI_MODEL="your-model-name" (default model, overridden by -m)
-# Optional: OPENAI_CUSTOM_API_KEY="your-token" (Bearer token if required; OPENAI_API_KEY is never sent there)
-
-Setup:
-- You already have PERPLEXITY_API_KEY set
-- You already have OPENAI_API_KEY set
-- You already have GEMINI_API_KEY set
-- You already have CEREBRAS_API_KEY set
-- You already have ANTHROPIC_API_KEY set
-- You already have DEEPSEEK_API_KEY set
-- You already have LLM_PROXY_URL set
-- You are connected to the internet
-- We're ready to rumble :)
-
 Default models:
-- Perplexity: sonar-pro
 - ChatGPT: gpt-6.2-sol
-- Gemini: models/gemini-3.1-pro-preview
 - Cerebras: inkling-2-small
-- Claude: claude-opus-5-5
+- Claude: claude-opus-5-6
 - DeepSeek: deepseek-v4-pro
+- Moonshot: kimi-k3.1-pro
+
+Only when asked for (-g, -p or -m):
+- Gemini: models/gemini-3.1-pro-preview
+- Perplexity: sonar-pro
 ```
 
 ## More bits

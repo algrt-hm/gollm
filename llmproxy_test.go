@@ -53,7 +53,7 @@ func TestExtractCitations(t *testing.T) {
 		t.Fatalf("Failed to unmarshal fixture: %v", err)
 	}
 
-	citations := extractCitations(&c)
+	citations := extractCitations(c.JSON.ExtraFields)
 	if len(citations) != 2 || citations[0] != "https://go.dev/" {
 		t.Errorf("Expected 2 citations starting with go.dev, got %v", citations)
 	}
@@ -71,7 +71,7 @@ func TestExtractCitations(t *testing.T) {
 	if err := plain.UnmarshalJSON([]byte(`{"id":"y","object":"chat.completion","created":1,"model":"gpt-5.5","choices":[]}`)); err != nil {
 		t.Fatalf("Failed to unmarshal fixture: %v", err)
 	}
-	if got := extractCitations(&plain); got != nil {
+	if got := extractCitations(plain.JSON.ExtraFields); got != nil {
 		t.Errorf("Expected nil citations, got %v", got)
 	}
 	if got := appendCitations("hello", nil); got != "hello" {
@@ -115,7 +115,7 @@ func TestGetLLMProxyURL(t *testing.T) {
 
 func TestLLMProxyFlagParsing(t *testing.T) {
 	t.Run("x_flag_sets_bypassLLMProxy", func(t *testing.T) {
-		argv := []string{"gollm", "-x", "hello"}
+		argv := []string{"gollm", "-b", "hello"}
 		ret, err := handleOpts(argv, len(argv))
 		if err != nil {
 			t.Errorf("Expected no error, got %v", err)
@@ -138,14 +138,14 @@ func TestLLMProxyFlagParsing(t *testing.T) {
 		if ret.bypassLLMProxy {
 			t.Error("Expected bypassLLMProxy to be false when no flags specified")
 		}
-		if !ret.useChatGPT || !ret.useGemini || !ret.usePerplexity || !ret.useCerebras || !ret.useClaude {
-			t.Error("Expected all 5 default models to be true")
+		if !ret.useChatGPT || ret.useGemini || ret.usePerplexity || !ret.useCerebras || !ret.useClaude || !ret.useDeepseek || !ret.useMoonshot {
+			t.Error("Expected the 5 default models, and not Perplexity or Gemini, to be selected")
 		}
 	})
 
 	t.Run("x_flag_interactive_mode_auto_selects_provider", func(t *testing.T) {
-		// -i -x should auto-select a provider (-x is a bypass flag, not a provider itself)
-		argv := []string{"gollm", "-i", "-x"}
+		// -i -b should auto-select a provider (-b is a bypass flag, not a provider itself)
+		argv := []string{"gollm", "-i", "-b"}
 		ret, err := handleOpts(argv, len(argv))
 		if err != nil {
 			t.Errorf("Expected no error, got %v", err)
@@ -156,7 +156,7 @@ func TestLLMProxyFlagParsing(t *testing.T) {
 		if !ret.bypassLLMProxy {
 			t.Error("Expected bypassLLMProxy to be true")
 		}
-		// Should auto-select a provider since -x is not a model flag
+		// Should auto-select a provider since -b is not a model flag
 		hasProvider := ret.useChatGPT || ret.useGemini || ret.usePerplexity || ret.useCerebras || ret.useClaude
 		if !hasProvider {
 			t.Error("Expected a provider to be auto-selected")
@@ -164,8 +164,8 @@ func TestLLMProxyFlagParsing(t *testing.T) {
 	})
 
 	t.Run("x_with_model_interactive_is_valid", func(t *testing.T) {
-		// -i -x -c should work: ChatGPT with proxy bypassed
-		argv := []string{"gollm", "-i", "-x", "-c"}
+		// -i -b -o should work: ChatGPT with proxy bypassed
+		argv := []string{"gollm", "-i", "-b", "-o"}
 		ret, err := handleOpts(argv, len(argv))
 		if err != nil {
 			t.Errorf("Expected no error, got %v", err)
@@ -182,8 +182,8 @@ func TestLLMProxyFlagParsing(t *testing.T) {
 	})
 
 	t.Run("x_flag_is_bypass_not_model", func(t *testing.T) {
-		// -x alone should use all 5 default models (with proxy bypassed)
-		argv := []string{"gollm", "-x", "hello"}
+		// -b alone should use all 5 default models (with proxy bypassed)
+		argv := []string{"gollm", "-b", "hello"}
 		ret, err := handleOpts(argv, len(argv))
 		if err != nil {
 			t.Errorf("Expected no error, got %v", err)
@@ -191,8 +191,8 @@ func TestLLMProxyFlagParsing(t *testing.T) {
 		if !ret.bypassLLMProxy {
 			t.Error("Expected bypassLLMProxy to be true")
 		}
-		if !ret.useChatGPT || !ret.useGemini || !ret.usePerplexity || !ret.useCerebras || !ret.useClaude {
-			t.Error("Expected all 5 default models to be true when -x is the only flag")
+		if !ret.useChatGPT || ret.useGemini || ret.usePerplexity || !ret.useCerebras || !ret.useClaude || !ret.useDeepseek || !ret.useMoonshot {
+			t.Error("Expected the 5 default models, and not Perplexity or Gemini, to be selected when -b is the only flag")
 		}
 	})
 }
@@ -266,6 +266,7 @@ func TestProxyModelName(t *testing.T) {
 		{ProviderCerebras, "gpt-oss-120b", "cerebras/gpt-oss-120b"},
 		{ProviderPerplexity, "sonar-pro", "perplexity/sonar-pro"},
 		{ProviderDeepseek, "deepseek-v4-pro", "deepseek/deepseek-v4-pro"},
+		{ProviderMoonshot, "kimi-k3.1-pro", "moonshot/kimi-k3.1-pro"},
 		{Provider("openrouter"), "openrouter/openai/gpt-4o-mini", "openrouter/openai/gpt-4o-mini"},
 	}
 

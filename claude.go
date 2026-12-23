@@ -130,7 +130,7 @@ func ClaudeLowerWrapper(promptText string, mock bool) (*ClaudeResponse, error) {
 }
 
 // claudeChat handles interactive chat with conversation history
-func claudeChat(history []ChatMessage, userInput string, model string) (string, error) {
+func claudeChat(history []ChatMessage, userInput string, model string, onText func(string)) (chatReply, error) {
 	client := anthropic.NewClient(option.WithAPIKey(GetClaudeAPIKeyOrBail()))
 
 	// Build messages array from history
@@ -154,23 +154,32 @@ func claudeChat(history []ChatMessage, userInput string, model string) (string, 
 	defer stream.Close()
 
 	var contentBuilder strings.Builder
+	var inputTokens, cachedTokens, outputTokens int64
 
 	// Process streaming events
 	for stream.Next() {
 		event := stream.Current()
-		if event.Type == "content_block_delta" {
+		switch event.Type {
+		case "message_start":
+			usage := event.AsMessageStart().Message.Usage
+			cachedTokens = usage.CacheReadInputTokens
+			inputTokens = usage.InputTokens + usage.CacheReadInputTokens + usage.CacheCreationInputTokens
+		case "content_block_delta":
 			delta := event.AsContentBlockDelta()
 			if delta.Delta.Type == "text_delta" {
 				contentBuilder.WriteString(delta.Delta.Text)
+				onText(contentBuilder.String())
 			}
+		case "message_delta":
+			outputTokens = event.AsMessageDelta().Usage.OutputTokens
 		}
 	}
 
 	if err := stream.Err(); err != nil {
-		return "", fmt.Errorf("streaming error: %w", err)
+		return chatReply{}, fmt.Errorf("streaming error: %w", err)
 	}
 
-	return contentBuilder.String(), nil
+	return chatReply{Text: contentBuilder.String(), In: inputTokens, Cached: cachedTokens, Out: outputTokens}, nil
 }
 
 // ClaudeWrapper is the top-level function for Claude

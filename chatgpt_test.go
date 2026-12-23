@@ -101,8 +101,8 @@ func TestResolveCustomOpenAIModel(t *testing.T) {
 		if err == nil {
 			t.Fatal("expected error when no model and fetch fails")
 		}
-		if !strings.Contains(err.Error(), "gollm -lc") {
-			t.Errorf("error %q should mention gollm -lc", err)
+		if !strings.Contains(err.Error(), "gollm -lo") {
+			t.Errorf("error %q should mention gollm -lo", err)
 		}
 	})
 }
@@ -212,12 +212,12 @@ func TestCustomOpenAIEndpointHTTP(t *testing.T) {
 
 	// Only OPENAI_CUSTOM_API_KEY is forwarded to the custom endpoint, and session ID is preserved
 	t.Setenv("OPENAI_CUSTOM_API_KEY", "custom-secret-token")
-	reply, err := chatGPTChat([]ChatMessage{{Role: "user", Content: "first"}, {Role: "assistant", Content: "reply"}}, "second", "kev-4b", "gollm-test-session")
+	reply, err := chatGPTChat([]ChatMessage{{Role: "user", Content: "first"}, {Role: "assistant", Content: "reply"}}, "second", "kev-4b", "gollm-test-session", func(string) {})
 	if err != nil {
 		t.Fatalf("chatGPTChat: %v", err)
 	}
-	if reply != "hello from custom" || !lastStream || lastReqModel != "kev-4b" || lastMsgCount != 3 {
-		t.Errorf("chatGPTChat: reply=%q stream=%v model=%q msgs=%d", reply, lastStream, lastReqModel, lastMsgCount)
+	if reply.Text != "hello from custom" || !lastStream || lastReqModel != "kev-4b" || lastMsgCount != 3 {
+		t.Errorf("chatGPTChat: reply=%q stream=%v model=%q msgs=%d", reply.Text, lastStream, lastReqModel, lastMsgCount)
 	}
 	if lastAuth != "Bearer custom-secret-token" {
 		t.Errorf("Authorization = %q, want %q", lastAuth, "Bearer custom-secret-token")
@@ -226,7 +226,7 @@ func TestCustomOpenAIEndpointHTTP(t *testing.T) {
 		t.Errorf("X-Session-Id = %q, want %q", lastSessionID, "gollm-test-session")
 	}
 
-	// Verify reasoning_effort is forwarded when -e is set
+	// Verify reasoning_effort is forwarded when -t is set
 	savedEffort := reasoningEffort
 	t.Cleanup(func() { reasoningEffort = savedEffort })
 	reasoningEffort = "high"

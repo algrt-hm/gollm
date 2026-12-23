@@ -50,8 +50,9 @@ func newSessionID() string {
 // newOpenAIClient returns an OpenAI SDK client. When OPENAI_BASE_URL is set it
 // targets that endpoint and never forwards OPENAI_API_KEY (preventing accidental
 // credential leakage to local/third-party endpoints); set OPENAI_CUSTOM_API_KEY
-// if the custom endpoint requires authentication.
-func newOpenAIClient() openai.Client {
+// if the custom endpoint requires authentication. opts are added to each request, but
+// not to a custom endpoint's, which may refuse what only OpenAI knows.
+func newOpenAIClient(opts ...option.RequestOption) openai.Client {
 	if baseURL := getOpenAIBaseURL(); baseURL != "" {
 		apiKey := getOpenAICustomAPIKey()
 		if apiKey == "" {
@@ -59,7 +60,7 @@ func newOpenAIClient() openai.Client {
 		}
 		return openai.NewClient(option.WithAPIKey(apiKey), option.WithBaseURL(baseURL))
 	}
-	return openai.NewClient(option.WithAPIKey(GetChatGPTAPIKeyOrBail()))
+	return openai.NewClient(append(opts, option.WithAPIKey(GetChatGPTAPIKeyOrBail()))...)
 }
 
 // FetchOpenAIModelIDs returns the sorted list of model IDs reported by the
@@ -108,7 +109,7 @@ func resolveCustomOpenAIModel(explicitModel string, fetchModels func() ([]string
 			}
 		}
 	}
-	return "", fmt.Errorf("%s is set, but no model was specified — pass -m <model> or set %s (run gollm -lc to list models)",
+	return "", fmt.Errorf("%s is set, but no model was specified — pass -m <model> or set %s (run gollm -lo to list models)",
 		openAIBaseURLEnvVar, openAIModelEnvVar)
 }
 
@@ -185,11 +186,13 @@ func ChatGPTGenChatCompletionMock() *openai.ChatCompletion {
 	}
 }
 
-// streamChatCompletion calls Chat Completions with SSE streaming so custom
-// OpenAI-compatible servers flush tokens incrementally rather than buffering
-// the whole response. It tolerates partial/non-standard chunks (such as queue
+// streamChatCompletion calls Chat Completions with SSE streaming, for interactive
+// chat and so that custom OpenAI-compatible servers flush tokens incrementally
+// rather than buffering the whole response. onText (nil for none) gets the first
+// choice's text so far whenever there is more, and the citations seen so far, which
+// are also returned. It tolerates partial/non-standard chunks (such as queue
 // status or reasoning-only deltas without id/model fields).
-func streamChatCompletion(client openai.Client, messages []openai.ChatCompletionMessageParamUnion, model string, sessionID string) (*openai.ChatCompletion, error) {
+func streamChatCompletion(client openai.Client, messages []openai.ChatCompletionMessageParamUnion, model string, sessionID string, onText func(string, []string)) (*openai.ChatCompletion, []string, error) {
 	var reqOpts []option.RequestOption
 	if sessionID != "" {
 		reqOpts = append(reqOpts, option.WithHeader("X-Session-Id", sessionID))
@@ -209,6 +212,7 @@ func streamChatCompletion(client openai.Client, messages []openai.ChatCompletion
 	var usage openai.CompletionUsage
 	var contents []*strings.Builder
 	var finishReasons []string
+	var citations []string
 
 	for stream.Next() {
 		chunk := stream.Current()
@@ -217,6 +221,9 @@ func streamChatCompletion(client openai.Client, messages []openai.ChatCompletion
 		}
 		if chunk.Usage.TotalTokens > 0 {
 			usage = chunk.Usage
+		}
+		if c := extractCitations(chunk.JSON.ExtraFields); len(c) > 0 {
+			citations = c
 		}
 		for _, ch := range chunk.Choices {
 			idx := int(ch.Index)
@@ -229,6 +236,9 @@ func streamChatCompletion(client openai.Client, messages []openai.ChatCompletion
 			}
 			if ch.Delta.Content != "" {
 				contents[idx].WriteString(ch.Delta.Content)
+				if idx == 0 && onText != nil {
+					onText(contents[0].String(), citations)
+				}
 			}
 			if ch.FinishReason != "" {
 				finishReasons[idx] = ch.FinishReason
@@ -237,7 +247,7 @@ func streamChatCompletion(client openai.Client, messages []openai.ChatCompletion
 	}
 
 	if err := stream.Err(); err != nil {
-		return nil, fmt.Errorf("API error: %w", err)
+		return nil, nil, fmt.Errorf("API error: %w", err)
 	}
 
 	if respModel == "" {
@@ -260,7 +270,24 @@ func streamChatCompletion(client openai.Client, messages []openai.ChatCompletion
 		Model:   respModel,
 		Choices: choices,
 		Usage:   usage,
-	}, nil
+	}, citations, nil
+}
+
+// completeChat is streamChatCompletion without the streaming
+func completeChat(client openai.Client, messages []openai.ChatCompletionMessageParamUnion, model string, sessionID string) (*openai.ChatCompletion, error) {
+	var reqOpts []option.RequestOption
+	if sessionID != "" {
+		reqOpts = append(reqOpts, option.WithHeader("X-Session-Id", sessionID))
+	}
+	completion, err := client.Chat.Completions.New(context.TODO(), openai.ChatCompletionNewParams{
+		Messages:        messages,
+		Model:           model,
+		ReasoningEffort: shared.ReasoningEffort(reasoningEffort),
+	}, reqOpts...)
+	if err != nil {
+		return nil, fmt.Errorf("API error: %w", err)
+	}
+	return completion, nil
 }
 
 // gptVersionRe matches gpt-<major>[.<minor>] at the start of an OpenAI model id.
@@ -282,19 +309,33 @@ func supportsPromptCacheOptions(model string) bool {
 	return major > 5 || (major == 5 && minor >= 6)
 }
 
-// oneShotCacheOptions turns off OpenAI prompt-cache writes for a one-shot
-// prompt. By default ("implicit") GPT-5.6 and later write every prompt of
-// 1,024+ tokens to the cache, at 1.25x the input rate, for 30 minutes; a
-// one-shot prompt (a commit message for a fresh diff) is rarely sent again in
-// that time, so the write is paid for and never read. "explicit" mode caches
-// only up to breakpoints the request marks, and this marks none. Interactive
-// chat keeps the default: each turn resends the history, which the cache then
-// serves at a tenth of the input rate.
-func oneShotCacheOptions(model string) []option.RequestOption {
+// promptCacheOptions says whether OpenAI should write the prompt to its cache. By
+// default ("implicit") GPT-5.6 and later write every prompt of 1,024+ tokens, at
+// 1.25x the input rate, for 30 minutes, and a later request that starts with the same
+// text reads it at a tenth of the rate. That pays in a chat, which resends its history
+// with each message. A prompt sent alone (a commit message for a fresh diff) is rarely
+// read back, so it asks for "explicit", which caches only up to breakpoints the
+// request marks, and this marks none. Both are said outright, as only gollm knows
+// which it is: llm-proxy may apply a default of its own to requests that don't say.
+func promptCacheOptions(model string, resent bool) []option.RequestOption {
 	if !supportsPromptCacheOptions(model) {
 		return nil
 	}
-	return []option.RequestOption{option.WithJSONSet("prompt_cache_options", map[string]string{"mode": "explicit"})}
+	mode := "explicit"
+	if resent {
+		mode = "implicit"
+	}
+	return []option.RequestOption{option.WithJSONSet("prompt_cache_options", map[string]string{"mode": mode})}
+}
+
+// proxyCacheOptions is promptCacheOptions for a model named as llm-proxy takes it.
+// Only OpenAI itself takes the option; the proxy passes it through.
+func proxyCacheOptions(model string, resent bool) []option.RequestOption {
+	upstream, ok := strings.CutPrefix(model, "openai/")
+	if !ok {
+		return nil
+	}
+	return promptCacheOptions(upstream, resent)
 }
 
 func ChatGPTLowerWrapper(promptText string, mock bool) (*openai.ChatCompletion, error) {
@@ -307,14 +348,15 @@ func ChatGPTLowerWrapper(promptText string, mock bool) (*openai.ChatCompletion, 
 		openai.UserMessage(promptText),
 	}
 	if hasCustomOpenAIBaseURL() {
-		return streamChatCompletion(client, messages, string(DefaultModels.ChatGPT), newSessionID())
+		completion, _, err := streamChatCompletion(client, messages, string(DefaultModels.ChatGPT), newSessionID(), nil)
+		return completion, err
 	}
 
 	chatCompletion, err := client.Chat.Completions.New(context.TODO(), openai.ChatCompletionNewParams{
 		Messages:        messages,
 		Model:           DefaultModels.ChatGPT,
 		ReasoningEffort: shared.ReasoningEffort(reasoningEffort),
-	}, oneShotCacheOptions(string(DefaultModels.ChatGPT))...)
+	}, promptCacheOptions(string(DefaultModels.ChatGPT), false)...)
 
 	if err != nil {
 		return nil, fmt.Errorf("API error: %w", err)
@@ -324,48 +366,14 @@ func ChatGPTLowerWrapper(promptText string, mock bool) (*openai.ChatCompletion, 
 }
 
 // chatGPTChat handles interactive chat with conversation history
-func chatGPTChat(history []ChatMessage, userInput string, model string, sessionID string) (string, error) {
-	client := newOpenAIClient()
-
-	// Build messages array from history
-	var messages []openai.ChatCompletionMessageParamUnion
-	for _, msg := range history {
-		if msg.Role == "user" {
-			messages = append(messages, openai.UserMessage(msg.Content))
-		} else {
-			messages = append(messages, openai.AssistantMessage(msg.Content))
-		}
+func chatGPTChat(history []ChatMessage, userInput string, model string, sessionID string, onText func(string)) (chatReply, error) {
+	if !hasCustomOpenAIBaseURL() {
+		sessionID = "" // only custom endpoints are sent one
+	} else if sessionID == "" {
+		sessionID = newSessionID()
 	}
-	// Add current user message
-	messages = append(messages, openai.UserMessage(userInput))
-
-	var chatCompletion *openai.ChatCompletion
-	var err error
-	if hasCustomOpenAIBaseURL() {
-		if sessionID == "" {
-			sessionID = newSessionID()
-		}
-		chatCompletion, err = streamChatCompletion(client, messages, model, sessionID)
-	} else {
-		chatCompletion, err = client.Chat.Completions.New(context.TODO(), openai.ChatCompletionNewParams{
-			Messages:        messages,
-			Model:           model,
-			ReasoningEffort: shared.ReasoningEffort(reasoningEffort),
-		})
-		if err != nil {
-			err = fmt.Errorf("API error: %w", err)
-		}
-	}
-
-	if err != nil {
-		return "", err
-	}
-
-	if len(chatCompletion.Choices) == 0 {
-		return "", fmt.Errorf("no response from model")
-	}
-
-	return chatCompletion.Choices[0].Message.Content, nil
+	reply, _, err := openAIChat(newOpenAIClient(promptCacheOptions(model, chatResends)...), history, userInput, model, sessionID, onCitedText(onText, false))
+	return reply, err
 }
 
 func ChatGPTWrapper(promptText string, mock bool, raw bool) (string, error) {

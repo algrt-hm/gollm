@@ -13,6 +13,14 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	// runGollm re-runs this test binary as gollm itself, so a test can drive
+	// main() end to end against the code under test rather than a stale ./gollm
+	if os.Getenv(runAsGollmEnvVar) == "1" {
+		os.Args = append([]string{"gollm"}, os.Args[1:]...)
+		main()
+		os.Exit(0)
+	}
+
 	// OPENAI_BASE_URL, OPENAI_MODEL, and OPENAI_CUSTOM_API_KEY are per-command
 	// overrides that change how handleOpts and the OpenAI client behave; tests
 	// that want them set do so with t.Setenv.
@@ -124,6 +132,7 @@ func TestFilletHelp(t *testing.T) {
 		"CEREBRAS_API_KEY":   "test",
 		"ANTHROPIC_API_KEY":  "test",
 		"DEEPSEEK_API_KEY":   "test",
+		"MOONSHOT_API_KEY":   "test",
 		"LLM_PROXY_URL":      "http://localhost:8000/v1",
 	}
 	for k, v := range envVars {
@@ -151,7 +160,7 @@ func TestFilletHelp(t *testing.T) {
 	}
 
 	helpFromReadme := ret[0]
-	helpFromCode := PrintUsage(true, true)
+	helpFromCode := PrintUsage(true)
 
 	// remove leading and trailing whitespace
 	helpFromReadme = strings.TrimSpace(helpFromReadme)
@@ -192,13 +201,6 @@ func TestFilletHelp(t *testing.T) {
 	}
 }
 
-func TestPrintUsageOfflineStatusLine(t *testing.T) {
-	usage := PrintUsage(false, false)
-	if !strings.Contains(usage, "- You are offline (or internet connectivity could not be verified)") {
-		t.Errorf("Expected offline status line in usage output, got:\n%s", usage)
-	}
-}
-
 func TestHandleOpts(t *testing.T) {
 	// utility to print argv for development
 	printArgv := func(argv []string) {
@@ -216,12 +218,13 @@ func TestHandleOpts(t *testing.T) {
 
 		// Test that the last argument can be considered a prompt
 		expected := optionsStruct{
-			useGemini:        true,
-			usePerplexity:    true,
+			useGemini:        false, // only when asked for
+			usePerplexity:    false, // only when asked for
 			useChatGPT:       true,
 			useCerebras:      true,
 			useClaude:        true,
 			useDeepseek:      true,
+			useMoonshot:      true,
 			modelsImplied:    true,
 			printUsage:       false,
 			printAPIKeys:     false,
@@ -262,8 +265,8 @@ func TestHandleOpts(t *testing.T) {
 			promptText: expectedPrompt,
 		}
 
-		// -c and -g with prompt
-		argv := []string{"gollm", "-c", "-g", expectedPrompt}
+		// -o and -g with prompt
+		argv := []string{"gollm", "-o", "-g", expectedPrompt}
 		printArgv(argv)
 
 		ret, err := handleOpts(argv, len(argv))
@@ -282,12 +285,13 @@ func TestHandleOpts(t *testing.T) {
 		printArgv(argv)
 
 		expected := optionsStruct{
-			useGemini:        true,
-			usePerplexity:    true,
+			useGemini:        false, // only when asked for
+			usePerplexity:    false, // only when asked for
 			useChatGPT:       true,
 			useCerebras:      true,
 			useClaude:        true,
 			useDeepseek:      true,
+			useMoonshot:      true,
 			modelsImplied:    true,
 			printUsage:       false,
 			printAPIKeys:     false,
@@ -308,12 +312,12 @@ func TestHandleOpts(t *testing.T) {
 	})
 
 	t.Run("potential_flag_in_prompt_as_last_arg", func(t *testing.T) {
-		// gollm -f 'How to get not-a-time value for Pandas in python'
+		// gollm -c 'How to get not-a-time value for Pandas in python'
 		// previously yielded the API keys so this is the test for the fix
 
 		prompt := "How to get not-a-time value for Pandas in python"
 
-		argv := []string{"gollm", "-f", prompt}
+		argv := []string{"gollm", "-c", prompt}
 		printArgv(argv)
 
 		expected := optionsStruct{
@@ -406,8 +410,8 @@ func TestCheckCarriageReturns(t *testing.T) {
 
 func TestInteractiveModeFlags(t *testing.T) {
 	t.Run("interactive_with_single_model_flag", func(t *testing.T) {
-		// gollm -i -s should use Claude in interactive mode
-		argv := []string{"gollm", "-i", "-s"}
+		// gollm -i -a should use Claude in interactive mode
+		argv := []string{"gollm", "-i", "-a"}
 
 		ret, err := handleOpts(argv, len(argv))
 		if err != nil {
@@ -423,22 +427,12 @@ func TestInteractiveModeFlags(t *testing.T) {
 	})
 
 	t.Run("interactive_with_multiple_models_should_error", func(t *testing.T) {
-		// gollm -i -s -c should error (multiple models)
-		argv := []string{"gollm", "-i", "-s", "-c"}
+		// gollm -i -a -o should error (multiple models)
+		argv := []string{"gollm", "-i", "-a", "-o"}
 
 		_, err := handleOpts(argv, len(argv))
 		if err == nil {
 			t.Errorf("Expected error for multiple models in interactive mode")
-		}
-	})
-
-	t.Run("interactive_with_combo_flag_should_error", func(t *testing.T) {
-		// gollm -i -b should error (-b sets both Claude and ChatGPT)
-		argv := []string{"gollm", "-i", "-b"}
-
-		_, err := handleOpts(argv, len(argv))
-		if err == nil {
-			t.Errorf("Expected error for -b combo flag in interactive mode")
 		}
 	})
 }
@@ -476,7 +470,7 @@ func TestPrintUsageHidesSetEnvExamples(t *testing.T) {
 	t.Setenv("OPENAI_API_KEY", "test")
 	t.Setenv("ANTHROPIC_API_KEY", "")
 
-	usage := PrintUsage(true, false)
+	usage := PrintUsage(false)
 	if strings.Contains(usage, `export OPENAI_API_KEY=`) {
 		t.Errorf("expected no export example for a set variable, got:\n%s", usage)
 	}
@@ -484,22 +478,22 @@ func TestPrintUsageHidesSetEnvExamples(t *testing.T) {
 		t.Errorf("expected an export example for an unset variable, got:\n%s", usage)
 	}
 
-	all := PrintUsage(true, true)
+	all := PrintUsage(true)
 	if !strings.Contains(all, `export OPENAI_API_KEY=`) {
 		t.Errorf("expected includeAllKeys to show every export example, got:\n%s", all)
 	}
 }
 
 func TestPrintUsageNoEnvHeadingWhenAllSet(t *testing.T) {
-	for _, k := range []string{"PERPLEXITY_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "CEREBRAS_API_KEY", "ANTHROPIC_API_KEY", "DEEPSEEK_API_KEY", "LLM_PROXY_URL"} {
+	for _, k := range []string{"PERPLEXITY_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "CEREBRAS_API_KEY", "ANTHROPIC_API_KEY", "DEEPSEEK_API_KEY", "MOONSHOT_API_KEY", "LLM_PROXY_URL"} {
 		t.Setenv(k, "test")
 	}
-	usage := PrintUsage(true, false)
+	usage := PrintUsage(false)
 	if strings.Contains(usage, "API keys should be set") {
 		t.Errorf("expected no environment variable heading when everything is set, got:\n%s", usage)
 	}
-	if !strings.Contains(usage, "OPENAI_BASE_URL") || !strings.Contains(usage, "OPENAI_CUSTOM_API_KEY") {
-		t.Errorf("expected custom endpoint per-command section to remain visible, got:\n%s", usage)
+	if strings.Contains(usage, "You already have") || strings.Contains(usage, "Custom OpenAI-compatible endpoint") {
+		t.Errorf("expected the setup details to be left to --doctor, got:\n%s", usage)
 	}
 }
 
@@ -512,6 +506,7 @@ func TestParseModelSpec(t *testing.T) {
 		{"openai/gpt-6.2-sol", ProviderChatGPT, "gpt-6.2-sol"},
 		{"anthropic/claude-sonnet-5", ProviderClaude, "claude-sonnet-5"},
 		{"deepseek/deepseek-v4-flash", ProviderDeepseek, "deepseek-v4-flash"},
+		{"moonshot/kimi-k3.1-pro", ProviderMoonshot, "kimi-k3.1-pro"},
 		// gollm's own provider names work too, in any case
 		{"ChatGPT/gpt-5.4", ProviderChatGPT, "gpt-5.4"},
 		{"Claude/claude-opus-5", ProviderClaude, "claude-opus-5"},
@@ -676,7 +671,7 @@ func TestHandleOptsModelFlagPassthrough(t *testing.T) {
 	if _, err := handleOpts(argv, len(argv)); err != nil {
 		t.Errorf("expected interactive with one pass-through model to be accepted, got %v", err)
 	}
-	argv = []string{"gollm", "-i", "-m", "openrouter/openai/gpt-4o-mini", "-c"}
+	argv = []string{"gollm", "-i", "-m", "openrouter/openai/gpt-4o-mini", "-o"}
 	if _, err := handleOpts(argv, len(argv)); err == nil {
 		t.Errorf("expected interactive with two models to be refused")
 	}
@@ -694,8 +689,8 @@ func TestPassthroughProxyError(t *testing.T) {
 
 	// each of the three ways of having no proxy gets its own remedy
 	bypassed := optionsStruct{passthroughModels: []string{spec}, bypassLLMProxy: true}
-	if msg := passthroughProxyError(bypassed); !strings.Contains(msg, "-x") || !strings.Contains(msg, spec) {
-		t.Errorf("expected the -x explanation naming the model, got %q", msg)
+	if msg := passthroughProxyError(bypassed); !strings.Contains(msg, "-b") || !strings.Contains(msg, spec) {
+		t.Errorf("expected the -b explanation naming the model, got %q", msg)
 	}
 
 	t.Setenv(llmProxyURLEnvVar, "")
@@ -750,7 +745,7 @@ func TestIsKnownModel(t *testing.T) {
 }
 
 func TestHandleOptsRawFlag(t *testing.T) {
-	argv := []string{"gollm", "-r", "-c", "hello"}
+	argv := []string{"gollm", "-r", "-o", "hello"}
 	opts, err := handleOpts(argv, len(argv))
 	if err != nil {
 		t.Fatalf("handleOpts: %v", err)
@@ -802,8 +797,8 @@ func TestHandleOptsUnknownFlag(t *testing.T) {
 	}{
 		{[]string{"gollm", "-l"}, "removed"},
 		{[]string{"gollm", "-rl", "3"}, "removed"},
-		{[]string{"gollm", "-c", "-z", "hi"}, "unknown option -z"},
-		{[]string{"gollm", "-c", "--verbose"}, "unknown option --verbose"},
+		{[]string{"gollm", "-o", "-z", "hi"}, "unknown option -z"},
+		{[]string{"gollm", "-o", "--verbose"}, "unknown option --verbose"},
 	}
 	for _, c := range cases {
 		_, err := handleOpts(c.argv, len(c.argv))
@@ -818,7 +813,7 @@ func TestHandleOptsUnknownFlag(t *testing.T) {
 
 	// a bare word that isn't last is still ignored, and -m's value is never an option
 	for _, argv := range [][]string{
-		{"gollm", "word", "-c", "hi"},
+		{"gollm", "word", "-o", "hi"},
 		{"gollm", "-m", "openai/gpt-4o", "hi"},
 	} {
 		if _, err := handleOpts(argv, len(argv)); err != nil {
@@ -830,7 +825,7 @@ func TestHandleOptsUnknownFlag(t *testing.T) {
 // singleAction is true for the flags that print something and exit, and for
 // nothing else; handleOpts uses it to keep raw mode's "using X" note off those runs
 func TestSingleAction(t *testing.T) {
-	for _, flag := range []string{"-h", "-v", "--version", "-t", "-lg", "-lc", "-la"} {
+	for _, flag := range []string{"-h", "--help", "-v", "--version", "--api-keys", "-lg", "-lo", "-la", "--list-gemini", "--list-openai", "--list-anthropic"} {
 		argv := []string{"gollm", "-r", flag}
 		opts, err := handleOpts(argv, len(argv))
 		if err != nil {
@@ -840,7 +835,7 @@ func TestSingleAction(t *testing.T) {
 			t.Errorf("singleAction() with %s = false, want true", flag)
 		}
 	}
-	for _, argv := range [][]string{{"gollm", "-c", "hi"}, {"gollm", "-i", "-c"}, {"gollm", "-m", "openrouter/openai/gpt-4o", "hi"}} {
+	for _, argv := range [][]string{{"gollm", "-o", "hi"}, {"gollm", "-i", "-o"}, {"gollm", "-m", "openrouter/openai/gpt-4o", "hi"}} {
 		opts, err := handleOpts(argv, len(argv))
 		if err != nil {
 			t.Fatalf("handleOpts(%v): %v", argv[1:], err)
@@ -870,11 +865,11 @@ func TestHandleOptsRawModeModels(t *testing.T) {
 	if !opts.providerDefaulted {
 		t.Error("-r alone should record that its provider was defaulted")
 	}
-	argv = []string{"gollm", "-r", "-c", "hi"}
+	argv = []string{"gollm", "-r", "-o", "hi"}
 	if opts, err := handleOpts(argv, len(argv)); err != nil {
-		t.Fatalf("handleOpts(-r -c): %v", err)
+		t.Fatalf("handleOpts(-r -o): %v", err)
 	} else if opts.providerDefaulted {
-		t.Error("-r -c names its provider, so providerDefaulted should be false")
+		t.Error("-r -o names its provider, so providerDefaulted should be false")
 	}
 	argv = []string{"gollm", "-i"}
 	if opts, err := handleOpts(argv, len(argv)); err != nil {
@@ -883,18 +878,36 @@ func TestHandleOptsRawModeModels(t *testing.T) {
 		t.Error("-i alone should record that its provider was defaulted")
 	}
 
-	// -q, raw mode's old name, is an alias for -r
-	argv = []string{"gollm", "-q", "-c", "hi"}
+	opts, err = handleOpts([]string{"gollm", "--interactive", "-a"}, 3)
+	if err != nil || !opts.interactive || !opts.useClaude {
+		t.Errorf("--interactive -a: interactive=%v useClaude=%v err=%v", opts.interactive, opts.useClaude, err)
+	}
+
+	// every spelling of the bypass selects the route only, never a model
+	for _, flag := range []string{"-b", "--bypass", "-x"} {
+		opts, err := handleOpts([]string{"gollm", flag, "hi"}, 3)
+		if err != nil || !opts.bypassLLMProxy || !opts.modelsImplied || opts.promptText != "hi" {
+			t.Errorf("%s: bypass=%v implied=%v prompt=%q err=%v", flag, opts.bypassLLMProxy, opts.modelsImplied, opts.promptText, err)
+		}
+	}
+
+	// --raw is the long form, and -q, raw mode's old name, an alias
+	opts, err = handleOpts([]string{"gollm", "--raw", "-o", "hi"}, 4)
+	if err != nil || !opts.rawMode || !opts.useChatGPT || opts.promptText != "hi" {
+		t.Errorf("--raw -o hi: rawMode=%v useChatGPT=%v promptText=%q err=%v", opts.rawMode, opts.useChatGPT, opts.promptText, err)
+	}
+
+	argv = []string{"gollm", "-q", "-o", "hi"}
 	if opts, err := handleOpts(argv, len(argv)); err != nil {
-		t.Errorf("handleOpts(-q -c): %v", err)
+		t.Errorf("handleOpts(-q -o): %v", err)
 	} else if !opts.rawMode || !opts.useChatGPT || opts.promptText != "hi" {
-		t.Errorf("-q -c hi: rawMode=%v useChatGPT=%v promptText=%q, want true/true/hi", opts.rawMode, opts.useChatGPT, opts.promptText)
+		t.Errorf("-q -o hi: rawMode=%v useChatGPT=%v promptText=%q, want true/true/hi", opts.rawMode, opts.useChatGPT, opts.promptText)
 	}
 
 	for _, argv := range [][]string{
-		{"gollm", "-r", "-b", "hi"},
-		{"gollm", "-r", "-c", "-s", "hi"},
-		{"gollm", "-r", "-c", "-m", "openrouter/openai/gpt-4o"},
+		{"gollm", "-r", "-a", "-o", "hi"},
+		{"gollm", "-r", "-o", "-a", "hi"},
+		{"gollm", "-r", "-o", "-m", "openrouter/openai/gpt-4o"},
 	} {
 		if _, err := handleOpts(argv, len(argv)); err == nil {
 			t.Errorf("handleOpts(%v): expected an error for more than one model in raw mode", argv[1:])
@@ -960,7 +973,7 @@ func TestSettleDefaultProvider(t *testing.T) {
 	named := optionsStruct{interactive: true, useCerebras: true, useLLMProxy: true}
 	named.settleDefaultProvider()
 	if got := named.selectedProviders(); len(got) != 1 || got[0] != ProviderCerebras {
-		t.Errorf("named -f: selected %v, want [Cerebras]", got)
+		t.Errorf("named -c: selected %v, want [Cerebras]", got)
 	}
 }
 
@@ -976,7 +989,7 @@ func TestHandleOptsCustomOpenAIBaseURL(t *testing.T) {
 		if !opts.customOpenAIEndpoint || !opts.useChatGPT || opts.modelsImplied || opts.providerDefaulted {
 			t.Errorf("unexpected flags: %+v", opts)
 		}
-		if opts.useClaude || opts.useGemini || opts.usePerplexity || opts.useCerebras || opts.useDeepseek {
+		if opts.useClaude || opts.useGemini || opts.usePerplexity || opts.useCerebras || opts.useDeepseek || opts.useMoonshot {
 			t.Errorf("expected only ChatGPT selected, got %+v", opts)
 		}
 		if opts.promptText != "hello" {
@@ -1009,7 +1022,7 @@ func TestHandleOptsCustomOpenAIBaseURL(t *testing.T) {
 	})
 
 	t.Run("interactive_and_raw_select_custom_endpoint", func(t *testing.T) {
-		for _, argv := range [][]string{{"gollm", "-i"}, {"gollm", "-r", "hi"}, {"gollm", "-c", "hi"}} {
+		for _, argv := range [][]string{{"gollm", "-i"}, {"gollm", "-r", "hi"}, {"gollm", "-o", "hi"}} {
 			opts, err := handleOpts(argv, len(argv))
 			if err != nil {
 				t.Fatalf("handleOpts(%v): unexpected error: %v", argv, err)
@@ -1021,7 +1034,7 @@ func TestHandleOptsCustomOpenAIBaseURL(t *testing.T) {
 	})
 
 	t.Run("non_openai_provider_flags_rejected", func(t *testing.T) {
-		for _, flag := range []string{"-g", "-p", "-f", "-s", "-d", "-b"} {
+		for _, flag := range []string{"-g", "-p", "-c", "-a", "-d", "--moonshot"} {
 			argv := []string{"gollm", flag, "hi"}
 			_, err := handleOpts(argv, len(argv))
 			if err == nil {
@@ -1030,7 +1043,7 @@ func TestHandleOptsCustomOpenAIBaseURL(t *testing.T) {
 				t.Errorf("flag %s: error %q should mention OPENAI_BASE_URL", flag, err)
 			}
 		}
-		if _, err := handleOpts([]string{"gollm", "-g", "-s", "hi"}, 4); err == nil || !strings.Contains(err.Error(), "-g") {
+		if _, err := handleOpts([]string{"gollm", "-g", "-a", "hi"}, 4); err == nil || !strings.Contains(err.Error(), "-g") {
 			t.Errorf("expected first offending flag -g in error, got %v", err)
 		}
 	})
@@ -1038,10 +1051,10 @@ func TestHandleOptsCustomOpenAIBaseURL(t *testing.T) {
 	t.Run("single_action_flags_allowed_with_provider_flags", func(t *testing.T) {
 		for _, argv := range [][]string{
 			{"gollm", "-g", "-h"},
-			{"gollm", "-b", "-t"},
-			{"gollm", "-i", "-b", "-h"},
-			{"gollm", "-s", "-v"},
-			{"gollm", "-f", "-lc"},
+			{"gollm", "-a", "--api-keys"},
+			{"gollm", "-i", "-a", "-h"},
+			{"gollm", "-a", "-v"},
+			{"gollm", "-c", "-lo"},
 		} {
 			opts, err := handleOpts(argv, len(argv))
 			if err != nil {
@@ -1055,7 +1068,7 @@ func TestHandleOptsCustomOpenAIBaseURL(t *testing.T) {
 }
 
 func TestHandleOptsEffortFlag(t *testing.T) {
-	argv := []string{"gollm", "-r", "-e", "HIGH", "-m", "openai/gpt-6.2-sol"}
+	argv := []string{"gollm", "-r", "-t", "HIGH", "-m", "openai/gpt-6.2-sol"}
 	opts, err := handleOpts(argv, len(argv))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -1067,8 +1080,8 @@ func TestHandleOptsEffortFlag(t *testing.T) {
 		t.Errorf("expected no prompt, got %q", opts.promptText)
 	}
 
-	// the value of a trailing -e is not the prompt either
-	argv = []string{"gollm", "-c", "-e", "low"}
+	// the value of a trailing -t is not the prompt either
+	argv = []string{"gollm", "-o", "-t", "low"}
 	opts, err = handleOpts(argv, len(argv))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -1077,9 +1090,39 @@ func TestHandleOptsEffortFlag(t *testing.T) {
 		t.Errorf("expected effort 'low' and no prompt, got %q and %q", opts.reasoningEffort, opts.promptText)
 	}
 
-	for _, argv := range [][]string{{"gollm", "-c", "-e"}, {"gollm", "-c", "-e", "hgih", "hello"}} {
+	// the long form, and the old name
+	for _, flag := range []string{"--thinking", "-e"} {
+		opts, err := handleOpts([]string{"gollm", "-o", flag, "max", "hi"}, 5)
+		if err != nil || opts.reasoningEffort != "max" || opts.promptText != "hi" {
+			t.Errorf("%s max: got %q, prompt %q, %v", flag, opts.reasoningEffort, opts.promptText, err)
+		}
+	}
+
+	// -t used to list the API keys, so say where that went
+	if _, err := handleOpts([]string{"gollm", "-t"}, 2); err == nil || !strings.Contains(err.Error(), "--api-keys") {
+		t.Errorf("bare -t: got %v, want an error naming --api-keys", err)
+	}
+
+	for _, argv := range [][]string{{"gollm", "-o", "-t"}, {"gollm", "-o", "-t", "hgih", "hello"}} {
 		if _, err := handleOpts(argv, len(argv)); err == nil {
 			t.Errorf("%v: expected an error", argv)
+		}
+	}
+}
+
+// the list options have a long form for each name the provider flags have
+func TestListFlags(t *testing.T) {
+	for want, flags := range map[Provider][]string{
+		ProviderGemini:  {"-lg", "--list-gemini"},
+		ProviderChatGPT: {"-lo", "--list-openai", "--list-chatgpt"},
+		ProviderClaude:  {"-la", "--list-anthropic", "--list-claude"},
+	} {
+		for _, flag := range flags {
+			o, err := handleOpts([]string{"gollm", flag}, 2)
+			got := map[Provider]bool{ProviderGemini: o.listGeminiModels, ProviderChatGPT: o.listOpenAIModels, ProviderClaude: o.listAnthropicModels}
+			if err != nil || !reflect.DeepEqual(got, map[Provider]bool{ProviderGemini: want == ProviderGemini, ProviderChatGPT: want == ProviderChatGPT, ProviderClaude: want == ProviderClaude}) {
+				t.Errorf("%s: got %v, %v, want only %s", flag, got, err, want)
+			}
 		}
 	}
 }
@@ -1144,4 +1187,102 @@ func TestPrintAPIKeys(t *testing.T) {
 			t.Errorf("missing OPENAI_MODEL in output:\n%s", out)
 		}
 	})
+}
+
+// Every description in the help starts at the same column, and every option
+// leaves at least two spaces before it
+func TestHelpDescriptionsAlign(t *testing.T) {
+	help, _, _ := strings.Cut(PrintUsage(true), "\nAPI keys should be set")
+	if strings.Contains(help, "\t") {
+		t.Error("help still has tabs, whose width depends on the option before them")
+	}
+	for _, line := range strings.Split(help, "\n") {
+		if !strings.HasPrefix(line, "-") && !strings.HasPrefix(line, " ") {
+			continue // a heading or blank line
+		}
+		if len(line) <= helpColumn || line[helpColumn-2:helpColumn] != "  " || line[helpColumn] == ' ' {
+			t.Errorf("description does not start at column %d: %q", helpColumn, line)
+		}
+	}
+}
+
+// Every provider has a long option for each name -m takes, and it does what the
+// short one does
+func TestLongProviderFlags(t *testing.T) {
+	t.Setenv(openAIBaseURLEnvVar, "")
+	seen := map[Provider]bool{}
+	for _, pf := range providerFlags {
+		seen[pf.provider] = true
+		long := longProviderFlag(pf.provider)
+		names := []string{long, "--" + strings.ToLower(string(pf.provider))}
+		if pf.flag != "" {
+			names = append(names, pf.flag)
+			if pf.flag != long[1:3] {
+				t.Errorf("%s: short option is %s, want the first letter", long, pf.flag)
+			}
+		}
+		for _, name := range names {
+			got, err := handleOpts([]string{"gollm", name, "hi"}, 3)
+			if err != nil || !reflect.DeepEqual(got.selectedProviders(), []Provider{pf.provider}) || got.modelsImplied {
+				t.Errorf("%s: selected %v, %v, want only %s", name, got.selectedProviders(), err, pf.provider)
+			}
+		}
+	}
+	// the letters retired or moved in December 2026 say what replaced them
+	for old, want := range map[string]string{"-s": "--anthropic", "-f": "--openai", "-k": "--moonshot", "-lc": "-lo"} {
+		if _, err := handleOpts([]string{"gollm", old, "hi"}, 3); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: got %v, want an error naming %s", old, err, want)
+		}
+	}
+	for _, p := range AllProviders {
+		if !seen[p] {
+			t.Errorf("%s has no entry in providerFlags", p)
+		}
+	}
+
+	// with a custom endpoint the refusal names the option as typed
+	t.Setenv(openAIBaseURLEnvVar, "http://localhost:8080/v1")
+	if _, err := handleOpts([]string{"gollm", "--claude", "hi"}, 3); err == nil || !strings.Contains(err.Error(), "--claude") {
+		t.Errorf("expected --claude to be refused by name, got %v", err)
+	}
+	if _, err := handleOpts([]string{"gollm", "--openai", "hi"}, 3); err != nil {
+		t.Errorf("--openai should be accepted like -o, got %v", err)
+	}
+}
+
+// --model and --thinking take their value after a space or an equals sign
+func TestLongOptionValues(t *testing.T) {
+	t.Setenv(openAIBaseURLEnvVar, "")
+	for _, argv := range [][]string{
+		{"gollm", "-m", "openai/gpt-6.2-sol", "-t", "high", "a=b"},
+		{"gollm", "--model", "openai/gpt-6.2-sol", "--thinking", "high", "a=b"},
+		{"gollm", "--model=openai/gpt-6.2-sol", "--thinking=high", "a=b"},
+	} {
+		opts, err := handleOpts(argv, len(argv))
+		if err != nil {
+			t.Errorf("%v: %v", argv[1:], err)
+			continue
+		}
+		if len(opts.modelOverrides) != 1 || opts.modelOverrides[0].model != "gpt-6.2-sol" || opts.reasoningEffort != "high" || opts.promptText != "a=b" {
+			t.Errorf("%v: models %v, thinking %q, prompt %q", argv[1:], opts.modelOverrides, opts.reasoningEffort, opts.promptText)
+		}
+	}
+
+	// a value at the end is not the prompt
+	opts, err := handleOpts([]string{"gollm", "--model=openai/gpt-6.2-sol"}, 2)
+	if err != nil || opts.promptText != "" {
+		t.Errorf("trailing --model=: prompt %q, %v", opts.promptText, err)
+	}
+
+	for arg, want := range map[string]string{
+		"--model=":        "invalid model",
+		"--model":         "--model requires",
+		"--thinking=":     "--thinking",
+		"--thinking=hgih": "hgih",
+		"--raw=1":         "unknown option --raw=1",
+	} {
+		if _, err := handleOpts([]string{"gollm", arg}, 2); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: got %v, want an error containing %q", arg, err, want)
+		}
+	}
 }

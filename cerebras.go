@@ -69,36 +69,10 @@ func CerebrasLowerWrapper(promptText string, mock bool) (*openai.ChatCompletion,
 }
 
 // cerebrasChat handles interactive chat with conversation history
-func cerebrasChat(history []ChatMessage, userInput string, model string) (string, error) {
+func cerebrasChat(history []ChatMessage, userInput string, model string, onText func(string)) (chatReply, error) {
 	client := openai.NewClient(option.WithAPIKey(GetCerebrasAPIKeyOrBail()), option.WithBaseURL("https://api.cerebras.ai/v1"))
-
-	// Build messages array from history
-	var messages []openai.ChatCompletionMessageParamUnion
-	for _, msg := range history {
-		if msg.Role == "user" {
-			messages = append(messages, openai.UserMessage(msg.Content))
-		} else {
-			messages = append(messages, openai.AssistantMessage(msg.Content))
-		}
-	}
-	// Add current user message
-	messages = append(messages, openai.UserMessage(userInput))
-
-	chatCompletion, err := client.Chat.Completions.New(context.TODO(), openai.ChatCompletionNewParams{
-		Messages:        messages,
-		Model:           model,
-		ReasoningEffort: shared.ReasoningEffort(reasoningEffort),
-	})
-
-	if err != nil {
-		return "", fmt.Errorf("API error: %w", err)
-	}
-
-	if len(chatCompletion.Choices) == 0 {
-		return "", fmt.Errorf("no response from model")
-	}
-
-	return chatCompletion.Choices[0].Message.Content, nil
+	reply, _, err := openAIChat(client, history, userInput, model, "", onCitedText(onText, false))
+	return reply, err
 }
 
 // CerebrasWrapper is the top-level function for Cerebras

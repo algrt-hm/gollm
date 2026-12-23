@@ -16,13 +16,21 @@ func unknownFlag(arg string) error {
 	switch arg {
 	case "-l", "-rl":
 		return fmt.Errorf("%s was removed: gollm keeps no log of its own, LLM Proxy traces every call it routes", arg)
+	case "-s":
+		return fmt.Errorf("-s is now -a (or --anthropic)")
+	case "-f":
+		return fmt.Errorf("-f is now -c (or --cerebras); ChatGPT, which was -c, is -o (or --openai)")
+	case "-lc":
+		return fmt.Errorf("-lc is now -lo (or --list-openai)")
+	case "-k":
+		return fmt.Errorf("-k was removed: use --moonshot")
 	}
 	return fmt.Errorf("unknown option %s (gollm -h lists them)", arg)
 }
 
 // providerFlag returns the use* flag in o for a provider gollm has a client for,
 // or nil for any other provider (a pass-through such as openrouter). It is the one
-// place the six flags are mapped to their providers.
+// place the seven flags are mapped to their providers.
 func providerFlag(o *optionsStruct, p Provider) *bool {
 	switch p {
 	case ProviderChatGPT:
@@ -37,9 +45,33 @@ func providerFlag(o *optionsStruct, p Provider) *bool {
 		return &o.usePerplexity
 	case ProviderDeepseek:
 		return &o.useDeepseek
+	case ProviderMoonshot:
+		return &o.useMoonshot
 	default:
 		return nil
 	}
+}
+
+// providerFlags gives each provider's short option and its name in the help text, in
+// the order the help lists them. The short option is the first letter of the long one
+// (longProviderFlag); Moonshot has none, as -m names a model.
+var providerFlags = []struct {
+	provider Provider
+	flag     string
+	label    string
+}{
+	{ProviderChatGPT, "-o", "ChatGPT"},
+	{ProviderGemini, "-g", "Gemini"},
+	{ProviderCerebras, "-c", "Cerebras"},
+	{ProviderPerplexity, "-p", "Perplexity"},
+	{ProviderClaude, "-a", "Claude"},
+	{ProviderDeepseek, "-d", "DeepSeek"},
+	{ProviderMoonshot, "", "Moonshot (Kimi)"},
+}
+
+// onRequest reports whether p is called only when asked for (OnRequestProviders)
+func onRequest(p Provider) bool {
+	return slices.Contains(OnRequestProviders, p)
 }
 
 // settleDefaultProvider finishes the choice handleOpts made for -i or -r with no
@@ -58,7 +90,7 @@ func (o *optionsStruct) settleDefaultProvider() {
 	}
 	if !o.interactive && !o.singleAction() {
 		// interactive mode names its provider in the welcome header; raw mode
-		// prints nothing else (and -h, -v, -t, -l* call no model, so no note)
+		// prints nothing else (and -h, -v, --api-keys, -l* call no model, so no note)
 		fmt.Fprintf(os.Stderr, "raw mode (-r) with no model selected: using %s\n", o.selectedProviders()[0])
 	}
 }
@@ -81,21 +113,68 @@ func (o *optionsStruct) modelCount() int {
 }
 
 // singleAction reports whether a flag that prints something and exits is set
-// (-h, -v, -t, -lg, -lc, -la), so the run will call no model
+// (-h, -v, --api-keys, -lg, -lo, -la, --doctor), so the run will call no model
 func (o *optionsStruct) singleAction() bool {
-	return o.printUsage || o.printVersion || o.printAPIKeys || o.listGeminiModels || o.listOpenAIModels || o.listAnthropicModels
+	return o.printUsage || o.printVersion || o.printDoctor || o.printAPIKeys || o.listGeminiModels || o.listOpenAIModels || o.listAnthropicModels
 }
 
-// reasoningEfforts are the values -e accepts
-var reasoningEfforts = []string{"none", "minimal", "low", "medium", "high", "xhigh"}
+// reasoningEfforts are the values -t accepts
+var reasoningEfforts = []string{"none", "minimal", "low", "medium", "high", "xhigh", "max"}
+
+// longProviderFlag is a provider's long option as the help shows it: the name -m and
+// LLM Proxy use for it, e.g. --anthropic
+func longProviderFlag(p Provider) string {
+	return "--" + providerProxyPrefix[p]
+}
+
+// briefProviderFlag is the shortest option for a provider: its short one if it has one
+func briefProviderFlag(short string, p Provider) string {
+	if short == "" {
+		return longProviderFlag(p)
+	}
+	return short
+}
+
+// providerForFlag returns the provider an option selects: by its short option, or by
+// a long one, whose names are those -m takes as a prefix: LLM Proxy's (--anthropic)
+// and gollm's own (--claude)
+func providerForFlag(arg string) (Provider, bool) {
+	if name, isLong := strings.CutPrefix(arg, "--"); isLong {
+		return providerForPrefix(name)
+	}
+	for _, pf := range providerFlags {
+		if pf.flag != "" && pf.flag == arg {
+			return pf.provider, true
+		}
+	}
+	return "", false
+}
+
+// splitValues turns --model=x and --thinking=x into the two arguments the parser
+// takes, --model x and --thinking x. No other option has a value, so --raw=1 is left
+// to be refused as unknown.
+func splitValues(argv []string) []string {
+	var split []string
+	for _, arg := range argv {
+		name, value, found := strings.Cut(strings.TrimSpace(arg), "=")
+		if found && (name == "--model" || name == "--thinking") {
+			split = append(split, name, value)
+		} else {
+			split = append(split, arg)
+		}
+	}
+	return split
+}
 
 func handleOpts(argv []string, argc int) (optionsStruct, error) {
 	var opts optionsStruct
+	argv = splitValues(argv[:argc])
+	argc = len(argv)
 
-	opts.useGemini, opts.usePerplexity, opts.useChatGPT, opts.useCerebras, opts.useClaude, opts.useDeepseek = false, false, false, false, false, false
+	opts.useGemini, opts.usePerplexity, opts.useChatGPT, opts.useCerebras, opts.useClaude, opts.useDeepseek, opts.useMoonshot = false, false, false, false, false, false, false
 	opts.customOpenAIEndpoint = hasCustomOpenAIBaseURL()
 
-	// index of the argument consumed as the value of -m or -e (so it isn't taken as the prompt)
+	// index of the argument consumed as the value of -m or -t (so it isn't taken as the prompt)
 	valueIdx := -1
 	var rejectedProviderFlag string
 
@@ -107,28 +186,30 @@ func handleOpts(argv []string, argc int) (optionsStruct, error) {
 		}
 
 		arg := strings.TrimSpace(each)
-		if opts.customOpenAIEndpoint {
-			switch arg {
-			case "-g", "-p", "-f", "-s", "-d", "-b":
-				if rejectedProviderFlag == "" {
-					rejectedProviderFlag = arg
-				}
-				continue
+		provider, isProvider := providerForFlag(arg)
+		if opts.customOpenAIEndpoint && isProvider && provider != ProviderChatGPT {
+			if rejectedProviderFlag == "" {
+				rejectedProviderFlag = arg
 			}
+			continue
+		}
+		if isProvider {
+			*providerFlag(&opts, provider) = true
+			continue
 		}
 
 		switch arg {
-		case "-m":
+		case "-m", "--model":
 			if idx+1 >= argc {
 				if opts.customOpenAIEndpoint {
-					return opts, fmt.Errorf("-m requires a model name")
+					return opts, fmt.Errorf("%s requires a model name", arg)
 				}
-				return opts, fmt.Errorf("-m requires a model in the form provider/model, e.g. openai/gpt-6.2-sol")
+				return opts, fmt.Errorf("%s requires a model in the form provider/model, e.g. openai/gpt-6.2-sol", arg)
 			}
 			if opts.customOpenAIEndpoint {
 				model := strings.TrimSpace(argv[idx+1])
 				if model == "" {
-					return opts, fmt.Errorf("-m requires a model name")
+					return opts, fmt.Errorf("%s requires a model name", arg)
 				}
 				if len(opts.modelOverrides) > 0 {
 					return opts, fmt.Errorf("-m given twice (%s and %s): gollm calls one model per provider, so run it once for each", opts.modelOverrides[0].model, model)
@@ -154,50 +235,38 @@ func handleOpts(argv []string, argc int) (optionsStruct, error) {
 				}
 			}
 			valueIdx = idx + 1
-		case "-e":
+		case "-t", "--thinking", "-e": // -e is the old name, kept as an alias (git-tidy uses it)
 			if idx+1 >= argc {
-				return opts, fmt.Errorf("-e requires an effort: %s", strings.Join(reasoningEfforts, ", "))
+				return opts, fmt.Errorf("%s requires a thinking level: %s (to list your API keys, use --api-keys)", arg, strings.Join(reasoningEfforts, ", "))
 			}
 			effort := strings.ToLower(strings.TrimSpace(argv[idx+1]))
 			if !slices.Contains(reasoningEfforts, effort) {
-				return opts, fmt.Errorf("-e %q is not an effort gollm knows (%s)", argv[idx+1], strings.Join(reasoningEfforts, ", "))
+				return opts, fmt.Errorf("%s %q is not a thinking level gollm knows (%s)", arg, argv[idx+1], strings.Join(reasoningEfforts, ", "))
 			}
 			opts.reasoningEffort = effort
 			valueIdx = idx + 1
-		case "-h":
+		case "-h", "--help":
 			opts.printUsage = true
 		case "-v", "--version":
 			opts.printVersion = true
-		case "-t":
+		case "--doctor":
+			opts.printDoctor = true
+		case "--api-keys":
 			opts.printAPIKeys = true
-		case "-lg":
+		case "-lg", "--list-gemini":
 			opts.listGeminiModels = true
-		case "-lc":
+		case "-lo", "--list-openai", "--list-chatgpt":
 			opts.listOpenAIModels = true
-		case "-la":
+		case "-la", "--list-anthropic", "--list-claude":
 			opts.listAnthropicModels = true
-		case "-r", "-q": // -q is raw mode's old name, kept as an alias
+		case "-r", "--raw", "-q": // -q is raw mode's old name, kept as an alias
 			opts.rawMode = true
-		case "-c":
-			opts.useChatGPT = true
-		case "-g":
-			opts.useGemini = true
-		case "-p":
-			opts.usePerplexity = true
-		case "-f":
-			opts.useCerebras = true
-		case "-s":
-			opts.useClaude = true
-		case "-d":
-			opts.useDeepseek = true
-		case "-x":
+		case "-b", "--bypass", "-x": // -x is the old name, kept as an alias
 			opts.bypassLLMProxy = true
-		case "-b":
-			// Claude and ChatGPT combo
-			opts.useClaude = true
-			opts.useChatGPT = true
-		case "-i":
+		case "-i", "--interactive":
 			opts.interactive = true
+		case "--dry-run":
+			opts.dryRun = true
 		default:
 			// anything else that looks like an option is one gollm doesn't have;
 			// a bare word is left for the prompt check below
@@ -239,7 +308,7 @@ func handleOpts(argv []string, argc int) (optionsStruct, error) {
 	// if there is not, we assume a prompt
 	lastArg := argv[argc-1]
 	if argc-1 == valueIdx {
-		// the last arg is the value of -m or -e, not a prompt
+		// the last arg is the value of -m or -t, not a prompt
 		lastArg = "-"
 	}
 	lastArgContainsDash := strings.Contains(lastArg, "-")
@@ -263,9 +332,14 @@ func handleOpts(argv []string, argc int) (optionsStruct, error) {
 		if opts.customOpenAIEndpoint {
 			opts.useChatGPT = true
 		} else if !opts.interactive {
-			// then use all models; providers without API keys are skipped later in callModels
+			// then use every provider not in OnRequestProviders; those without API
+			// keys are skipped later in prepareModels
 			opts.modelsImplied = true
-			opts.useChatGPT, opts.useGemini, opts.usePerplexity, opts.useCerebras, opts.useClaude, opts.useDeepseek = true, true, true, true, true, true
+			for _, p := range AllProviders {
+				if !onRequest(p) {
+					*providerFlag(&opts, p) = true
+				}
+			}
 		}
 	}
 
@@ -352,19 +426,26 @@ func applyModelOverrides(o optionsStruct) {
 			DefaultModels.Perplexity = ov.model
 		case ProviderDeepseek:
 			DefaultModels.Deepseek = ov.model
+		case ProviderMoonshot:
+			DefaultModels.Moonshot = ov.model
 		}
 		// New models appear faster than gollm's list, so an unknown one is only a note
 		// (skipped for custom OpenAI-compatible endpoints, whose models aren't OpenAI's list)
 		if !o.customOpenAIEndpoint && !isKnownModel(ov.provider, ov.model) {
-			fmt.Fprintf(os.Stderr, "Note: %s is not in gollm's list of %s models; sending it anyway\n", ov.model, ov.provider)
+			sending := "sending it anyway"
+			if o.dryRun {
+				sending = "a run would send it anyway"
+			}
+			fmt.Fprintf(os.Stderr, "Note: %s is not in gollm's list of %s models; %s\n", ov.model, ov.provider, sending)
 		}
 	}
 }
 
 // prepareCustomOpenAIModel resolves the model to send when OPENAI_BASE_URL is
 // set (-m wins, then OPENAI_MODEL, then auto-pick if /models lists a single model).
+// A dry run never asks /models; with no model to name, its plan says so.
 func prepareCustomOpenAIModel(o optionsStruct) {
-	if !o.customOpenAIEndpoint {
+	if !o.customOpenAIEndpoint || customModelDeferred(o) {
 		return
 	}
 	explicit := ""
@@ -397,7 +478,7 @@ func passthroughProxyError(o optionsStruct) string {
 	var why string
 	switch {
 	case o.bypassLLMProxy:
-		why = "but -x bypasses it"
+		why = "but -b bypasses it"
 	case os.Getenv(llmProxyURLEnvVar) == "":
 		why = "so set " + llmProxyURLEnvVar
 	default:
@@ -409,7 +490,7 @@ func passthroughProxyError(o optionsStruct) string {
 
 // requireProxyForPassthrough exits when pass-through models were given without LLM
 // Proxy. callModels and InteractiveSession each call it, so the rule holds whatever
-// the caller checked; the single-action flags (-h, -t, -l*) never reach it.
+// the caller checked; the single-action flags (-h, --api-keys, -l*) never reach it.
 func requireProxyForPassthrough(o optionsStruct) {
 	if msg := passthroughProxyError(o); msg != "" {
 		Fatalf("%s", msg)
@@ -418,6 +499,37 @@ func requireProxyForPassthrough(o optionsStruct) {
 
 // noAPIKeysMessage is what a run with no usable API key and no proxy dies with
 const noAPIKeysMessage = "No API keys set — set at least one of the environment variables listed in gollm -h"
+
+// noDefaultKeysMessage is what a run with no model flag dies with when no default
+// provider has an API key: it names any on-request providers that do have one, and
+// the flags that call them, or is noAPIKeysMessage when none has
+func noDefaultKeysMessage() string {
+	var keys, names, flags []string
+	for _, pf := range providerFlags {
+		if onRequest(pf.provider) && hasAPIKey(pf.provider) {
+			keys = append(keys, directAPIs[pf.provider].keyEnvVar)
+			names = append(names, string(pf.provider))
+			flags = append(flags, briefProviderFlag(pf.flag, pf.provider))
+		}
+	}
+	switch len(keys) {
+	case 0:
+		return noAPIKeysMessage
+	case 1:
+		return fmt.Sprintf("Only %s is set, and %s is not called by default — add %s to use it", keys[0], names[0], flags[0])
+	}
+	return fmt.Sprintf("Only %s are set, and none of those providers is called by default — add %s to use one",
+		joinList(keys, "and"), joinList(flags, "or"))
+}
+
+// joinList joins items as "a", "a or b" or "a, b or c"
+func joinList(items []string, conjunction string) string {
+	if len(items) < 2 {
+		return strings.Join(items, "")
+	}
+	last := len(items) - 1
+	return strings.Join(items[:last], ", ") + " " + conjunction + " " + items[last]
+}
 
 // defaultedProviderKeyError is the message for a run whose one provider was picked
 // by GetPreferredProvider (so -i or -r with no model flag) but has no API key and no

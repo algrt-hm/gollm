@@ -253,13 +253,13 @@ func GeminiMiddleWrapper(promptText string, mock bool, raw bool) (string, error)
 }
 
 // geminiChat handles interactive chat with conversation history
-func geminiChat(history []ChatMessage, userInput string, modelName string) (string, error) {
+func geminiChat(history []ChatMessage, userInput string, modelName string, onText func(string)) (chatReply, error) {
 	apiKey := GetGeminiAPIKeyOrBail()
 	ctx := context.Background()
 
 	client, err := genai.NewClient(ctx, option.WithAPIKey(apiKey))
 	if err != nil {
-		return "", fmt.Errorf("failed to create client: %w", err)
+		return chatReply{}, fmt.Errorf("failed to create client: %w", err)
 	}
 	defer client.Close()
 
@@ -281,16 +281,38 @@ func geminiChat(history []ChatMessage, userInput string, modelName string) (stri
 	}
 
 	// Send the new message
-	resp, err := chat.SendMessage(ctx, genai.Text(userInput))
-	if err != nil {
-		return "", fmt.Errorf("failed to send message: %w", err)
+	stream := chat.SendMessageStream(ctx, genai.Text(userInput))
+	var reply strings.Builder
+	var in, cached, total int64
+	for {
+		resp, err := stream.Next()
+		if errors.Is(err, iterator.Done) {
+			break
+		}
+		if err != nil {
+			return chatReply{}, fmt.Errorf("failed to send message: %w", err)
+		}
+		if resp.UsageMetadata != nil {
+			usage := resp.UsageMetadata
+			in, cached, total = int64(usage.PromptTokenCount), int64(usage.CachedContentTokenCount), int64(usage.TotalTokenCount)
+		}
+		// a chunk with only a finish reason or usage has no content
+		if len(resp.Candidates) == 0 || resp.Candidates[0].Content == nil {
+			continue
+		}
+		for _, part := range resp.Candidates[0].Content.Parts {
+			text, ok := part.(genai.Text)
+			if !ok {
+				return chatReply{}, fmt.Errorf("part is not genai.Text, it's type %T", part)
+			}
+			reply.WriteString(string(text))
+		}
+		onText(reply.String())
 	}
-
-	response, _, _, err := StringifyGeminiResponse(resp, modelName)
-	if err != nil {
-		return "", err
+	if reply.Len() == 0 {
+		return chatReply{}, fmt.Errorf("no response from model")
 	}
-	return response, nil
+	return newChatReply(reply.String(), in, cached, total), nil
 }
 
 func GeminiWrapper(promptText string, mock bool, raw bool) (string, error) {

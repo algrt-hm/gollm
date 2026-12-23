@@ -10,10 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/charmbracelet/glamour"
-	"github.com/charmbracelet/glamour/styles"
 	"github.com/muesli/termenv"
-	"golang.org/x/term"
 )
 
 // Types etc
@@ -33,13 +30,14 @@ type optionsStruct struct {
 	useCerebras   bool
 	useClaude     bool
 	useDeepseek   bool
+	useMoonshot   bool
 	// -m models for providers gollm has a client for, in command-line order; each
 	// replaces its provider's DefaultModels entry when the models are called
 	modelOverrides []modelOverride
 	// -m models whose provider gollm has no client for (e.g. openrouter/openai/gpt-4o);
 	// sent as given to LLM Proxy, so they need the proxy
 	passthroughModels []string
-	modelsImplied     bool // true when no model flags were given and all providers defaulted on
+	modelsImplied     bool // true when no model flags were given, so all but OnRequestProviders were selected
 	// true when -i or -r was given with no model flag, so the one provider was picked by
 	// GetPreferredProvider (the first with an API key) rather than named by the caller
 	providerDefaulted    bool
@@ -47,11 +45,13 @@ type optionsStruct struct {
 	useLLMProxy          bool
 	customOpenAIEndpoint bool // true when OPENAI_BASE_URL is set (bypasses proxy & targets only that endpoint)
 	rawMode              bool
-	reasoningEffort      string // -e: sent as reasoning_effort; "" sends none
+	reasoningEffort      string // -t: sent as reasoning_effort; "" sends none
 	interactive          bool
+	dryRun               bool // --dry-run: print what would be sent, and where, instead of sending it
 
 	printUsage          bool
 	printVersion        bool
+	printDoctor         bool
 	printAPIKeys        bool
 	listGeminiModels    bool
 	listOpenAIModels    bool
@@ -68,6 +68,7 @@ const chatGPTApiKey = "OPENAI_API_KEY"
 const cerebrasApiKey = "CEREBRAS_API_KEY"
 const claudeApiKey = "ANTHROPIC_API_KEY"
 const deepseekApiKey = "DEEPSEEK_API_KEY"
+const moonshotApiKey = "MOONSHOT_API_KEY"
 
 // Suppress output for tests
 // ... can be nice in development to turn this off for the full output in tests
@@ -78,9 +79,13 @@ const testingSuppressOutput = true
 // - we don't need headers, footers or status lines
 var rawMode bool = false
 
-// reasoningEffort is the -e value, sent as reasoning_effort on OpenAI-protocol
-// requests (ChatGPT, Cerebras, DeepSeek, OPENAI_BASE_URL, anything through LLM Proxy); "" sends none
+// reasoningEffort is the -t value, sent as reasoning_effort on OpenAI-protocol
+// requests (ChatGPT, Cerebras, DeepSeek, Moonshot, OPENAI_BASE_URL, anything through LLM Proxy); "" sends none
 var reasoningEffort string
+
+// chatResends is whether the chat's messages will be sent again with later ones, as
+// they are unless memory is off (see promptCacheOptions)
+var chatResends bool
 
 // version is set at build time via -ldflags "-X main.version=..."
 var version = "dev"
@@ -88,6 +93,11 @@ var outputRenderMu sync.Mutex
 
 // So we can point this to a noop for testing
 var RenderWithGlamourPtr = RenderWithGlamour
+
+// wrapText has RenderWithGlamour wrap lines between words, as interactive mode does.
+// Elsewhere long lines are left to the terminal, so that copied text has no line
+// breaks in it that the model didn't write.
+var wrapText bool
 
 // CheckInternetHTTP attempts to make an HTTP GET request to a reliable server.
 // It uses a timeout to avoid hanging indefinitely.
@@ -121,7 +131,7 @@ func CheckInternetHTTP() (bool, error) {
 	return false, fmt.Errorf("unexpected status code: %d", resp.StatusCode)
 }
 
-// isConnectedToInternet is only consulted when printing the usage screen,
+// isConnectedToInternet is only consulted by --doctor,
 // so the (up to 500ms) check is done lazily rather than on every invocation
 func isConnectedToInternet() bool {
 	ok, err := CheckInternetHTTP()
@@ -186,6 +196,10 @@ func getDeepseekAPIKey() string {
 	return os.Getenv(deepseekApiKey)
 }
 
+func getMoonshotAPIKey() string {
+	return os.Getenv(moonshotApiKey)
+}
+
 func GetPerplexityAPIKeyOrBail() string {
 	ret := getPerplexityAPIKey()
 	if ret == "" {
@@ -234,8 +248,16 @@ func GetDeepseekAPIKeyOrBail() string {
 	return ret
 }
 
+func GetMoonshotAPIKeyOrBail() string {
+	ret := getMoonshotAPIKey()
+	if ret == "" {
+		Fatalf("%s is not set", moonshotApiKey)
+	}
+	return ret
+}
+
 // maskAPIKey hides all but the last four characters of an API key
-// so -t output is safe to show on a shared screen
+// so --api-keys output is safe to show on a shared screen
 func maskAPIKey(key string) string {
 	if key == "" {
 		return "(not set)"
@@ -248,7 +270,7 @@ func maskAPIKey(key string) string {
 }
 
 func PrintAPIKeys() {
-	fmtStr := "\nPerplexity API key is: %s\nChatGPT API key is: %s\nGemini API key is: %s\nCerebras API key is: %s\nClaude API key is: %s\nDeepSeek API key is: %s\n"
+	fmtStr := "\nPerplexity API key is: %s\nChatGPT API key is: %s\nGemini API key is: %s\nCerebras API key is: %s\nClaude API key is: %s\nDeepSeek API key is: %s\nMoonshot API key is: %s\n"
 	fmt.Printf(fmtStr,
 		maskAPIKey(getPerplexityAPIKey()),
 		maskAPIKey(getChatGPTAPIKey()),
@@ -256,6 +278,7 @@ func PrintAPIKeys() {
 		maskAPIKey(getCerebrasAPIKey()),
 		maskAPIKey(getClaudeAPIKey()),
 		maskAPIKey(getDeepseekAPIKey()),
+		maskAPIKey(getMoonshotAPIKey()),
 	)
 	if baseURL := getOpenAIBaseURL(); baseURL != "" {
 		fmt.Printf("OPENAI_BASE_URL is: %s\nOPENAI_CUSTOM_API_KEY is: %s\n", baseURL, maskAPIKey(getOpenAICustomAPIKey()))
@@ -288,33 +311,6 @@ func isDarkBackground(c termenv.Color) bool {
 	}
 }
 
-// glamourStyleOption picks the glamour style once and caches it: the
-// terminal query has a timeout and interactive mode renders many times.
-//
-// GLAMOUR_STYLE (as used by glow) overrides detection: "dark", "light",
-// "notty", "dracula", ... or a path to a style JSON file. A style file is
-// used as written; the built-in styles have their document margin removed so
-// output sits flush against the left edge.
-var glamourStyleOption = sync.OnceValue(func() glamour.TermRendererOption {
-	name := os.Getenv("GLAMOUR_STYLE")
-	switch {
-	case name != "":
-		if _, ok := styles.DefaultStyles[name]; !ok {
-			return glamour.WithStylePath(name)
-		}
-	case !term.IsTerminal(int(os.Stdout.Fd())):
-		name = styles.NoTTYStyle
-	case isDarkBackground(termenv.BackgroundColor()):
-		name = styles.DarkStyle
-	default:
-		name = styles.LightStyle
-	}
-	cfg := *styles.DefaultStyles[name] // copy: don't mutate glamour's globals
-	noMargin := uint(0)
-	cfg.Document.Margin = &noMargin
-	return glamour.WithStyles(cfg)
-})
-
 func RenderWithGlamour(text string) {
 	if rawMode {
 		// keep the trailing newline glamour would have given us
@@ -326,15 +322,17 @@ func RenderWithGlamour(text string) {
 		return
 	}
 
-	// Use Glamour for rendering
-	renderer, err := glamour.NewTermRenderer(glamourStyleOption(), glamour.WithWordWrap(0))
-
+	width := 0
+	if _, _, ok := stdoutSize(); ok && wrapText {
+		width = textWidth()
+	}
+	render, err := markdownRenderer()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error creating renderer: %v\n", err)
 		os.Exit(1)
 	}
 
-	out, err := renderer.Render(text)
+	out, err := render(text, width)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error rendering markdown: %v\n", err)
 		os.Exit(1)
@@ -343,72 +341,107 @@ func RenderWithGlamour(text string) {
 	fmt.Print(out)
 }
 
+// fmtDefaultModels lists each provider's model, keeping those a run with no model
+// flag calls apart from the on-request ones (OnRequestProviders)
 func fmtDefaultModels() string {
-	s := `Default models:
-- Perplexity: %s
-- ChatGPT: %s
-- Gemini: %s
-- Cerebras: %s
-- Claude: %s
-- DeepSeek: %s`
+	var defaults, others strings.Builder
+	var flags []string
+	for _, pf := range providerFlags {
+		b := &defaults
+		if onRequest(pf.provider) {
+			b = &others
+			flags = append(flags, briefProviderFlag(pf.flag, pf.provider))
+		}
+		fmt.Fprintf(b, "- %s: %s\n", pf.provider, getDefaultModel(pf.provider))
+	}
+	s := "Default models:\n" + defaults.String()
+	if others.Len() > 0 {
+		s += fmt.Sprintf("\nOnly when asked for (%s):\n%s", joinList(append(flags, "-m"), "or"), others.String())
+	}
+	return s
+}
 
-	return fmt.Sprintf(s,
-		DefaultModels.Perplexity,
-		DefaultModels.ChatGPT,
-		DefaultModels.Gemini,
-		DefaultModels.Cerebras,
-		DefaultModels.Claude,
-		DefaultModels.Deepseek,
-	) + "\n"
+// fmtProviderFlags is the help text's line for each provider flag
+func fmtProviderFlags() string {
+	var b strings.Builder
+	for _, pf := range providerFlags {
+		option := longProviderFlag(pf.provider)
+		if pf.flag != "" {
+			option = pf.flag + ", " + option
+		}
+		fmt.Fprintf(&b, "%s	use %s", option, pf.label)
+		if onRequest(pf.provider) {
+			b.WriteString(" (not called unless asked for, here or with -m)")
+		}
+		b.WriteString("\n")
+	}
+	return b.String()
+}
+
+// helpColumn is where every description in the help text starts: two spaces past
+// the longest option, "-m, --model provider/model"
+const helpColumn = 28
+
+// alignHelp lines up the help text's descriptions. In the source a tab separates an
+// option, its value if it has one, and its description (a continuation line starts
+// with a tab); here the description is padded out to helpColumn with spaces, as tab
+// stops would put it at a different column after a longer option.
+func alignHelp(text string) string {
+	lines := strings.Split(text, "\n")
+	for i, line := range lines {
+		if tab := strings.LastIndex(line, "\t"); tab >= 0 {
+			option := strings.ReplaceAll(line[:tab], "\t", " ")
+			lines[i] = fmt.Sprintf("%-*s%s", helpColumn, option, line[tab+1:])
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+// envExamples are the environment variables gollm reads, with an example of how to
+// set each, in display order (-h shows the ones not set, --doctor the state of all)
+var envExamples = []struct {
+	name    string
+	heading string
+	example string
+}{
+	{perplexityApiKey, "For Perplexity", "your Perplexity API key here"},
+	{chatGPTApiKey, "For ChatGPT", "your OpenAI API key here"},
+	{geminiApiKey, "For Gemini", "your Gemini API key here"},
+	{cerebrasApiKey, "For Cerebras", "your Cerebras API key here"},
+	{claudeApiKey, "For Claude", "your Anthropic API key here"},
+	{deepseekApiKey, "For DeepSeek", "your DeepSeek API key here"},
+	{moonshotApiKey, "For Moonshot (Kimi)", "your Moonshot API key here"},
+	{llmProxyURLEnvVar, "For LLM Proxy (proxy enabled automatically when set, -b to bypass)", "http://localhost:8000/v1"},
 }
 
 // PrintUsage returns the help text. The "export ..." examples are shown only for
 // environment variables that are not already set (whoever set them knows how);
 // includeAllKeys shows every one regardless, which is how the README's copy is made.
-func PrintUsage(connectedToInternet bool, includeAllKeys bool) string {
+func PrintUsage(includeAllKeys bool) string {
 	usageFmt := `%s [options] [model]
 
 options:
--h	show (this) help
--v	show version
--i	interactive chat mode (requires single model, auto-selects first available)
--x	bypass LLM Proxy (proxy is used automatically when LLM_PROXY_URL is set)
--lg	list Gemini models
--lc	list OpenAI models
--la	list Anthropic models
--t	test API keys (shown masked, last four characters only)
--r	raw mode: print only the response, as plain unrendered markdown (for scripts and pipes; one model, auto-selected like -i)
--e	effort	reasoning effort: none, minimal, low, medium, high or xhigh (sent as reasoning_effort on
-	OpenAI-protocol requests: ChatGPT, Cerebras, DeepSeek, OPENAI_BASE_URL, and every model through LLM Proxy)
+-h, --help	show (this) help
+-v, --version	show version
+-i, --interactive	interactive chat mode (requires single model, auto-selects first available)
+-b, --bypass	bypass LLM Proxy (proxy is used automatically when LLM_PROXY_URL is set)
+-lg, --list-gemini	list Gemini models
+-lo, --list-openai	list OpenAI models
+-la, --list-anthropic	list Anthropic models
+-r, --raw	raw mode: print only the response, as plain unrendered markdown (for scripts and pipes; one model, auto-selected like -i)
+-t, --thinking	level	thinking level: none, minimal, low, medium, high, xhigh or max (sent as reasoning_effort on
+	OpenAI-protocol requests: ChatGPT, Cerebras, DeepSeek, Moonshot, OPENAI_BASE_URL, and every model through LLM Proxy)
+--dry-run	show which models would be called, by which route and with what prompt, but call none
+--api-keys	show your API keys (masked, last four characters only)
+--doctor	check your setup: API keys, LLM Proxy, internet connection, and how to use a custom endpoint
 
 model:
--c	use ChatGPT
--g	use Gemini
--f	use Cerebras
--p	use Perplexity
--s	use Claude
--d	use DeepSeek
--m	provider/model	use a specific model, e.g. -m openai/gpt-6.2-sol (repeatable, one model per provider)
-	(providers: openai or chatgpt, anthropic or claude, gemini, cerebras, perplexity, deepseek;
+%s-m, --model	provider/model	use a specific model, e.g. -m openai/gpt-6.2-sol (repeatable, one model per provider)
+	(providers: openai or chatgpt, anthropic or claude, gemini, cerebras, perplexity, deepseek, moonshot;
 	any other, e.g. openrouter/openai/gpt-4o, goes through LLM Proxy as given;
 	with OPENAI_BASE_URL set, pass the endpoint's model ID directly, e.g. -m my-model)
 `
-	usage := fmt.Sprintf(usageFmt, "gollm")
-
-	// Examples of how to set each environment variable, in display order
-	envExamples := []struct {
-		name    string
-		heading string
-		example string
-	}{
-		{perplexityApiKey, "For Perplexity", "your Perplexity API key here"},
-		{chatGPTApiKey, "For ChatGPT", "your OpenAI API key here"},
-		{geminiApiKey, "For Gemini", "your Gemini API key here"},
-		{cerebrasApiKey, "For Cerebras", "your Cerebras API key here"},
-		{claudeApiKey, "For Claude", "your Anthropic API key here"},
-		{deepseekApiKey, "For DeepSeek", "your DeepSeek API key here"},
-		{llmProxyURLEnvVar, "For LLM Proxy (proxy enabled automatically when set, -x to bypass)", "http://localhost:8000/v1"},
-	}
+	usage := alignHelp(fmt.Sprintf(usageFmt, "gollm", fmtProviderFlags()))
 
 	var exports strings.Builder
 	for _, e := range envExamples {
@@ -420,86 +453,7 @@ model:
 		usage += "\nAPI keys should be set using the environment variables below:\n" + exports.String()
 	}
 
-	usage += "\nCustom OpenAI-compatible endpoint (set per command rather than exporting, as " + openAIBaseURLEnvVar + " bypasses LLM Proxy and refuses other providers):\n" +
-		"\n# Route this run to a custom endpoint (API key optional)\n" +
-		openAIBaseURLEnvVar + "=\"http://localhost:8080/v1\" gollm -m my-model \"prompt\"\n" +
-		"# Optional: " + openAIModelEnvVar + "=\"your-model-name\" (default model, overridden by -m)\n" +
-		"# Optional: " + openAICustomAPIKeyEnvVar + "=\"your-token\" (Bearer token if required; " + chatGPTApiKey + " is never sent there)\n"
-
-	setup := ""
-	apiKeyExtendo := "- You already have %s set\n"
-
-	haveGeminiAPIKey := getGeminiAPIKey() != ""
-	havePerplexityAPIKey := getPerplexityAPIKey() != ""
-	haveChatGPTAPIKey := getChatGPTAPIKey() != ""
-	haveCerebrasAPIKey := getCerebrasAPIKey() != ""
-	haveClaudeAPIKey := getClaudeAPIKey() != ""
-	haveDeepseekAPIKey := getDeepseekAPIKey() != ""
-	haveLLMProxyURL := os.Getenv(llmProxyURLEnvVar) != ""
-	haveOpenAIBaseURL := hasCustomOpenAIBaseURL()
-	haveOpenAIModel := getOpenAIModel() != ""
-	haveOpenAICustomAPIKey := getOpenAICustomAPIKey() != ""
-
-	// If we have any of the keys
-	if haveGeminiAPIKey || havePerplexityAPIKey || haveChatGPTAPIKey || haveCerebrasAPIKey || haveClaudeAPIKey || haveDeepseekAPIKey || haveLLMProxyURL || haveOpenAIBaseURL || haveOpenAIModel || haveOpenAICustomAPIKey {
-		setup += "\nSetup:\n"
-
-		if havePerplexityAPIKey {
-			setup += fmt.Sprintf(apiKeyExtendo, perplexityApiKey)
-		}
-
-		if haveChatGPTAPIKey {
-			setup += fmt.Sprintf(apiKeyExtendo, chatGPTApiKey)
-		}
-
-		if haveGeminiAPIKey {
-			setup += fmt.Sprintf(apiKeyExtendo, geminiApiKey)
-		}
-
-		if haveCerebrasAPIKey {
-			setup += fmt.Sprintf(apiKeyExtendo, cerebrasApiKey)
-		}
-
-		if haveClaudeAPIKey {
-			setup += fmt.Sprintf(apiKeyExtendo, claudeApiKey)
-		}
-
-		if haveDeepseekAPIKey {
-			setup += fmt.Sprintf(apiKeyExtendo, deepseekApiKey)
-		}
-
-		if haveLLMProxyURL {
-			setup += fmt.Sprintf(apiKeyExtendo, llmProxyURLEnvVar)
-		}
-
-		if haveOpenAIBaseURL {
-			setup += fmt.Sprintf(apiKeyExtendo, openAIBaseURLEnvVar)
-		}
-
-		if haveOpenAIModel {
-			setup += fmt.Sprintf(apiKeyExtendo, openAIModelEnvVar)
-		}
-
-		if haveOpenAICustomAPIKey {
-			setup += fmt.Sprintf(apiKeyExtendo, openAICustomAPIKeyEnvVar)
-		}
-
-	}
-	// TODO: should we do something if impliedly we have none?
-
-	if connectedToInternet {
-		setup += "- You are connected to the internet\n"
-	} else {
-		setup += "- You are offline (or internet connectivity could not be verified)\n"
-	}
-
-	if haveChatGPTAPIKey && haveGeminiAPIKey && havePerplexityAPIKey && haveCerebrasAPIKey && haveClaudeAPIKey && haveDeepseekAPIKey && connectedToInternet {
-		setup += "- We're ready to rumble :)\n"
-	}
-
-	setup += "\n"
-
-	return usage + setup + fmtDefaultModels()
+	return usage + "\n" + fmtDefaultModels()
 }
 
 func readStdin(showPrompt bool) string {
@@ -533,7 +487,13 @@ func readPipe() string {
 	return readStdin(false)
 }
 
-func callModels(o optionsStruct) {
+// prepareModels does everything a run does before it calls a model, for
+// callModels and for a dry run alike: it applies the -m models, resolves the
+// OPENAI_BASE_URL model and exits, as the run would, when something it needs is
+// missing. It returns o with the providers to call; when the providers were
+// implied, those with no API key are switched off (unless the proxy, which
+// handles auth itself, is in use) and returned as skipped.
+func prepareModels(o optionsStruct) (optionsStruct, []Provider) {
 	// -m models take effect here, not while parsing arguments (see applyModelOverrides),
 	// and pass-through models need the proxy whatever the caller checked
 	applyModelOverrides(o)
@@ -541,71 +501,35 @@ func callModels(o optionsStruct) {
 	requireProxyForPassthrough(o)
 	requireKeyForDefaultedProvider(o)
 
-	// When no models were explicitly requested we default to all providers;
-	// skip any without an API key rather than exiting (the proxy handles auth itself)
+	var skipped []Provider
 	if o.modelsImplied && !o.useLLMProxy {
-		skip := func(name string) { fmt.Fprintf(os.Stderr, "Skipping %s (no API key set)\n", name) }
-
-		if o.useChatGPT && getChatGPTAPIKey() == "" {
-			o.useChatGPT = false
-			skip("ChatGPT")
+		for _, p := range o.selectedProviders() {
+			if !hasAPIKey(p) {
+				*providerFlag(&o, p) = false
+				skipped = append(skipped, p)
+			}
 		}
-
-		if o.useGemini && getGeminiAPIKey() == "" {
-			o.useGemini = false
-			skip("Gemini")
-		}
-
-		if o.usePerplexity && getPerplexityAPIKey() == "" {
-			o.usePerplexity = false
-			skip("Perplexity")
-		}
-
-		if o.useCerebras && getCerebrasAPIKey() == "" {
-			o.useCerebras = false
-			skip("Cerebras")
-		}
-
-		if o.useClaude && getClaudeAPIKey() == "" {
-			o.useClaude = false
-			skip("Claude")
-		}
-
-		if o.useDeepseek && getDeepseekAPIKey() == "" {
-			o.useDeepseek = false
-			skip("DeepSeek")
-		}
-
-		if !(o.useChatGPT || o.useGemini || o.usePerplexity || o.useCerebras || o.useClaude || o.useDeepseek) {
-			Fatalf("%s", noAPIKeysMessage)
+		if o.modelCount() == 0 {
+			Fatalf("%s", noDefaultKeysMessage())
 		}
 	}
 
 	// Check we have API keys as required (skip when using proxy or custom OPENAI_BASE_URL)
 	if !o.useLLMProxy && !o.customOpenAIEndpoint {
-		if o.useChatGPT && getChatGPTAPIKey() == "" {
-			Fatalf("Please set environment variable %s to use ChatGPT", chatGPTApiKey)
+		for _, p := range o.selectedProviders() {
+			if !hasAPIKey(p) {
+				Fatalf("Please set environment variable %s to use %s", directAPIs[p].keyEnvVar, p)
+			}
 		}
+	}
 
-		if o.useGemini && getGeminiAPIKey() == "" {
-			Fatalf("Please set environment variable %s to use Gemini", geminiApiKey)
-		}
+	return o, skipped
+}
 
-		if o.usePerplexity && getPerplexityAPIKey() == "" {
-			Fatalf("Please set environment variable %s to use Perplexity", perplexityApiKey)
-		}
-
-		if o.useCerebras && getCerebrasAPIKey() == "" {
-			Fatalf("Please set environment variable %s to use Cerebras", cerebrasApiKey)
-		}
-
-		if o.useClaude && getClaudeAPIKey() == "" {
-			Fatalf("Please set environment variable %s to use Claude", claudeApiKey)
-		}
-
-		if o.useDeepseek && getDeepseekAPIKey() == "" {
-			Fatalf("Please set environment variable %s to use DeepSeek", deepseekApiKey)
-		}
+func callModels(o optionsStruct) {
+	o, skipped := prepareModels(o)
+	for _, p := range skipped {
+		fmt.Fprintf(os.Stderr, "Skipping %s (no API key set)\n", p)
 	}
 
 	// --- Run API calls concurrently ---
@@ -729,6 +653,25 @@ func callModels(o optionsStruct) {
 		}()
 	}
 
+	if o.useMoonshot {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			var output string
+			var err error
+			if o.useLLMProxy {
+				output, err = LLMProxyWrapperForProvider("Moonshot", o.promptText, proxyModelName(ProviderMoonshot, DefaultModels.Moonshot), false, o.rawMode)
+			} else {
+				output, err = MoonshotWrapper(o.promptText, false, o.rawMode)
+			}
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "Moonshot failed: %v\n", err)
+				return
+			}
+			renderAtomically(output)
+		}()
+	}
+
 	// Pass-through models (requireProxyForPassthrough above has checked the proxy is
 	// in use); the header names the provider, the prefix, and the status line the model
 	for _, model := range o.passthroughModels {
@@ -753,7 +696,13 @@ func core(o optionsStruct) {
 
 	// PrintUsage
 	if o.printUsage {
-		fmt.Println(PrintUsage(isConnectedToInternet(), false))
+		fmt.Println(PrintUsage(false))
+		os.Exit(0)
+	}
+
+	// Doctor
+	if o.printDoctor {
+		fmt.Print(Doctor(isConnectedToInternet(), CheckLLMProxyHealth()))
 		os.Exit(0)
 	}
 
@@ -763,33 +712,61 @@ func core(o optionsStruct) {
 		os.Exit(0)
 	}
 
+	// The model lists call their provider's API, so a dry run says where each
+	// list would come from instead (-h and --api-keys call nothing, so they run as usual)
+
 	// ListGeminiModels
 	if o.listGeminiModels {
-		fmt.Println(ListGeminiModels())
+		if o.dryRun {
+			fmt.Print(dryRunListPlan(ProviderGemini))
+		} else {
+			fmt.Println(ListGeminiModels())
+		}
 		os.Exit(0)
 	}
 
 	// ListOpenAIModels
 	if o.listOpenAIModels {
-		fmt.Println(ListOpenAIModels())
+		if o.dryRun {
+			fmt.Print(dryRunListPlan(ProviderChatGPT))
+		} else {
+			fmt.Println(ListOpenAIModels())
+		}
 		os.Exit(0)
 	}
 
 	// ListAnthropicModels
 	if o.listAnthropicModels {
-		fmt.Println(ListAnthropicModels())
+		if o.dryRun {
+			fmt.Print(dryRunListPlan(ProviderClaude))
+		} else {
+			fmt.Println(ListAnthropicModels())
+		}
 		os.Exit(0)
 	}
 
 	// Interactive mode
 	if o.interactive {
-		InteractiveSession(o)
+		if o.dryRun {
+			provider, model, _ := startInteractive(o)
+			fmt.Print(dryRunInteractivePlan(o, provider, model))
+		} else {
+			InteractiveSession(o)
+		}
 		os.Exit(0)
 	}
 
 	// strip of any whitespace before getting length
 	o.promptText = strings.TrimSpace(o.promptText)
 	n := len([]rune(o.promptText))
+
+	// A dry run makes the same checks as a run, then says what it would send.
+	// It doesn't ask for a missing prompt: the plan says one would be asked for.
+	if o.dryRun {
+		o, skipped := prepareModels(o)
+		fmt.Print(dryRunPlan(o, skipped))
+		return
+	}
 
 	// Ask for input if we don't have any from stdin
 	if n == 0 {
@@ -806,7 +783,7 @@ func main() {
 
 	// No arguments provided — show usage
 	if argc <= 1 {
-		fmt.Println(PrintUsage(isConnectedToInternet(), false))
+		fmt.Println(PrintUsage(false))
 		os.Exit(0)
 	}
 
@@ -825,7 +802,7 @@ func main() {
 	rawMode = opts.rawMode
 	reasoningEffort = opts.reasoningEffort
 
-	// Proxy is on by default when LLM_PROXY_URL is set; -x or OPENAI_BASE_URL bypasses it
+	// Proxy is on by default when LLM_PROXY_URL is set; -b or OPENAI_BASE_URL bypasses it
 	if opts.bypassLLMProxy || opts.customOpenAIEndpoint {
 		opts.useLLMProxy = false
 	} else if os.Getenv(llmProxyURLEnvVar) != "" {
@@ -837,9 +814,10 @@ func main() {
 	}
 	opts.settleDefaultProvider()
 
-	// get whatever is being piped in (but not in interactive mode)
+	// get whatever is being piped in (but not in interactive mode, nor for -h and the
+	// like, which use no prompt and would hang on a pipe that never closes)
 	// a prompt argument and piped content are joined with a newline
-	if !opts.interactive {
+	if !opts.interactive && !opts.singleAction() {
 		if piped := readPipe(); piped != "" {
 			if opts.promptText != "" {
 				opts.promptText += "\n" + piped
