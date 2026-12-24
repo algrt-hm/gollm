@@ -21,14 +21,10 @@ import (
 // what matters less, all from the terminal's own 16 colours. Body text keeps the
 // terminal's default colour, so it reads on light and dark backgrounds alike.
 
-// maxTextWidth keeps lines readable on a wide terminal
-const maxTextWidth = 100
-
-// textWidth is the width to lay text out in: the terminal's, up to maxTextWidth, or
-// 80 when stdout isn't one
+// textWidth is the width to lay text out in: the terminal's, or 80 when stdout isn't one
 func textWidth() int {
 	if width, _, ok := stdoutSize(); ok {
-		return min(width, maxTextWidth)
+		return width
 	}
 	return 80
 }
@@ -95,7 +91,7 @@ func chatHeader(state *SessionState, width int, p palette) string {
 		b.WriteString(paintText(p.muted, "│") + row + strings.Repeat(" ", inner-ansi.StringWidth(row)) + paintText(p.muted, "│") + "\n")
 	}
 	b.WriteString(paintText(p.muted, "└"+strings.Repeat("─", inner)+"┘") + "\n")
-	hints := ansi.Truncate(" Ctrl+D:Send  /model  /thinking  /save  /help  /exit", width, "...")
+	hints := ansi.Truncate(" Ctrl+D:Send  /new  /model  /thinking  /save  /help  /exit", width, "...")
 	return b.String() + paintText(p.muted, hints) + "\n"
 }
 

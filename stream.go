@@ -163,7 +163,7 @@ func renderReply(text string, width int) string {
 	if err != nil {
 		return text + "\n"
 	}
-	out, err := render(text, min(width, maxTextWidth))
+	out, err := render(text, width)
 	if err != nil {
 		return text + "\n"
 	}

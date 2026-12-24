@@ -58,6 +58,7 @@ Once in interactive mode, you can use these commands:
 |---------|-------------|
 | `/help` | Show available commands |
 | `/exit`, `/quit` or `exit` | End the session |
+| `/new` | Start a new session (clear conversation history, and rotate `X-Session-Id` on custom endpoints) |
 | `/memory` | Toggle memory mode (on by default; when off, only the current message is sent to the model) |
 | `/model` | List available models for current provider (a model given with `-m` that gollm has no client for has no list: restart with another `-m` to change it) |
 | `/model <number>` | Switch to a different model (e.g., `/model 2`) |
@@ -68,7 +69,7 @@ Once in interactive mode, you can use these commands:
 | `/cite` | Toggle citation display in Perplexity responses (on by default) |
 | `/save` | Save conversation to a markdown file (prompts for filename) |
 
-Note: Interactive mode requires a single model. Replies are streamed: a spinner is shown until the first text arrives, then the rendered reply grows as the model writes it. A model that refuses to stream is asked again without streaming, and its reply appears in one piece. Through LLM Proxy, chat messages are never answered from its response cache, which only serves requests that aren't streamed. Under each reply is the time it took, the tokens out (the reply and any thinking) and in (your message with the chat history; `cached` is the part the provider read from its prompt cache, at a lower price), and the speed: tokens out over the whole wait, from sending to the last word. Lines are wrapped between words, at up to 100 columns; code, tables and URLs are left whole. If a reply fails partway, what arrived stays on screen but isn't kept in the chat history.
+Note: Interactive mode requires a single model. Replies are streamed: a spinner is shown until the first text arrives, then the rendered reply grows as the model writes it. A model that refuses to stream is asked again without streaming, and its reply appears in one piece. Through LLM Proxy, chat messages are never answered from its response cache, which only serves requests that aren't streamed. Under each reply is the time it took, the tokens out (the reply and any thinking) and in (your message with the chat history; `cached` is the part the provider read from its prompt cache, at a lower price), and the speed: tokens out over the whole wait, from sending to the last word. Lines are wrapped between words to the terminal width; code, tables and URLs are left whole. If a reply fails partway, what arrived stays on screen but isn't kept in the chat history.
 
 ### Appearance
 

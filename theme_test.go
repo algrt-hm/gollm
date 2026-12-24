@@ -38,6 +38,13 @@ func TestWrapping(t *testing.T) {
 			t.Errorf("%s: got\n%s\nwant\n%s", name, strings.Join(lines, "\n"), c.want)
 		}
 	}
+
+	// Wide terminals are not capped at 100 columns
+	wide := strings.TrimSpace(strings.Repeat("word ", 28)) // 139 columns
+	got := strings.Trim(ansi.Strip(testRender(t)(wide, 156)), "\n")
+	if got != wide {
+		t.Errorf("wide terminal (156 cols) wrapped %d-col line:\n%s", len(wide), got)
+	}
 }
 
 // Only the terminal's 16 colours are used, and every line stands on its own
@@ -112,7 +119,7 @@ func TestChatHeader(t *testing.T) {
 	want := "┌ openai/gpt-6.2-sol ─────────────────────────── via proxy ┐\n" +
 		"│ Thinking: high | Memory: on                              │\n" +
 		"└──────────────────────────────────────────────────────────┘\n" +
-		" Ctrl+D:Send  /model  /thinking  /save  /help  /exit\n"
+		" Ctrl+D:Send  /new  /model  /thinking  /save  /help  /exit\n"
 	if got := chatHeader(state, 60, palette{}); got != want {
 		t.Errorf("got\n%s\nwant\n%s", got, want)
 	}
@@ -134,7 +141,7 @@ func TestChatHeader(t *testing.T) {
 	}
 
 	custom := &SessionState{Provider: ProviderChatGPT, CurrentModel: strings.Repeat("long-", 20), CustomEndpoint: "http://localhost:8080/v1", SessionID: "gollm-1234"}
-	for _, width := range []int{12, 30, 80, 100} {
+	for _, width := range []int{12, 30, 80, 100, 156} {
 		out := chatHeader(custom, width, palette{accent: "1;96", muted: "90"})
 		for _, line := range strings.Split(strings.TrimSuffix(out, "\n"), "\n") {
 			if w := ansi.StringWidth(line); w > width || strings.ContainsAny(ansi.Strip(line)[:3], "┌│└") && w != width {

@@ -587,6 +587,7 @@ const (
 	ActionExit                                // Exit the session
 	ActionHelp                                // Show help
 	ActionMemory                              // Toggle memory mode
+	ActionNew                                 // Start a new session (clear conversation history)
 	ActionListModels                          // List available models
 	ActionSwitchModel                         // Switch to a different model
 	ActionListProviders                       // List available providers
@@ -639,6 +640,17 @@ func handleCommand(input string, state *SessionState) CommandResult {
 	// Help command
 	if input == "/help" {
 		return CommandResult{Action: ActionHelp}
+	}
+
+	// Start a new session (wipe conversation history)
+	if input == "/new" {
+		state.History = nil
+		msg := "*New session started* - conversation history cleared"
+		if state.CustomEndpoint != "" || state.SessionID != "" {
+			state.SessionID = newSessionID()
+			msg = fmt.Sprintf("*New session started* - conversation history cleared (`%s`)", state.SessionID)
+		}
+		return CommandResult{Action: ActionNew, Message: msg}
 	}
 
 	// Memory toggle
@@ -1103,6 +1115,7 @@ func InteractiveSession(o optionsStruct) {
 **Commands:**
 - ` + "`/help`" + ` - show this help message
 - ` + "`/exit`" + `, ` + "`/quit`" + ` or ` + "`exit`" + ` - end the session
+- ` + "`/new`" + ` - start a new session (clear conversation history)
 - ` + "`/memory`" + ` - toggle memory mode (sends chat history to model)
 - ` + "`/model`" + ` - list available models
 - ` + "`/model <number>`" + ` - switch to a different model
@@ -1173,6 +1186,11 @@ func InteractiveSession(o optionsStruct) {
 			continue
 
 		case ActionMemory:
+			RenderWithGlamourPtr(result.Message)
+			justRendered = true
+			continue
+
+		case ActionNew:
 			RenderWithGlamourPtr(result.Message)
 			justRendered = true
 			continue

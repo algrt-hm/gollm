@@ -167,6 +167,80 @@ func TestHandleCommand(t *testing.T) {
 		}
 	})
 
+	t.Run("new_session_clears_history", func(t *testing.T) {
+		state := newState()
+		state.AmnesiaMode = false
+		state.Thinking = "high"
+		state.History = []ChatMessage{
+			{Role: "user", Content: "Remember the secret word: banana"},
+			{Role: "assistant", Content: "Got it, banana."},
+		}
+
+		if !isImmediateCommand("/new") {
+			t.Error("/new should submit immediately")
+		}
+
+		result := handleCommand("/new", state)
+		if result.Action != ActionNew {
+			t.Errorf("expected ActionNew, got %v", result.Action)
+		}
+		if len(state.History) != 0 {
+			t.Errorf("expected history to be cleared, got %d messages", len(state.History))
+		}
+		if state.Provider != ProviderClaude || state.CurrentModel != DefaultModels.Claude || state.Thinking != "high" || state.AmnesiaMode || !state.ShowCitations {
+			t.Errorf("expected session settings to be preserved, got %+v", state)
+		}
+		if state.SessionID != "" {
+			t.Errorf("expected empty SessionID for non-custom endpoint, got %q", state.SessionID)
+		}
+		if !strings.Contains(result.Message, "New session") {
+			t.Errorf("expected new session message, got %q", result.Message)
+		}
+
+		// /save right after /new should report no conversation
+		if saveRes := handleCommand("/save", state); saveRes.Action != ActionError {
+			t.Errorf("expected ActionError from /save after /new, got %v", saveRes.Action)
+		}
+	})
+
+	t.Run("new_session_when_already_empty", func(t *testing.T) {
+		state := newState()
+		result := handleCommand("/new", state)
+		if result.Action != ActionNew {
+			t.Errorf("expected ActionNew on empty history, got %v", result.Action)
+		}
+		if len(state.History) != 0 {
+			t.Errorf("expected empty history, got %d", len(state.History))
+		}
+	})
+
+	t.Run("new_session_rotates_custom_endpoint_session_id", func(t *testing.T) {
+		state := &SessionState{
+			Provider:       ProviderChatGPT,
+			CurrentModel:   "my-model",
+			CustomEndpoint: "http://127.0.0.1:8080/v1",
+			SessionID:      "gollm-oldsession",
+			History: []ChatMessage{
+				{Role: "user", Content: "Hi"},
+				{Role: "assistant", Content: "Hello"},
+			},
+		}
+
+		result := handleCommand("/new", state)
+		if result.Action != ActionNew {
+			t.Errorf("expected ActionNew, got %v", result.Action)
+		}
+		if len(state.History) != 0 {
+			t.Errorf("expected history to be cleared, got %d messages", len(state.History))
+		}
+		if state.SessionID == "gollm-oldsession" || !strings.HasPrefix(state.SessionID, "gollm-") {
+			t.Errorf("expected rotated gollm-* SessionID, got %q", state.SessionID)
+		}
+		if !strings.Contains(result.Message, state.SessionID) {
+			t.Errorf("expected new SessionID %q in message %q", state.SessionID, result.Message)
+		}
+	})
+
 	t.Run("memory_toggle", func(t *testing.T) {
 		state := newState()
 
