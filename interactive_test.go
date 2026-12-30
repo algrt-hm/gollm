@@ -1,8 +1,11 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -238,6 +241,24 @@ func TestHandleCommand(t *testing.T) {
 		}
 		if !strings.Contains(result.Message, state.SessionID) {
 			t.Errorf("expected new SessionID %q in message %q", state.SessionID, result.Message)
+		}
+	})
+
+	t.Run("retry", func(t *testing.T) {
+		state := newState()
+		if !isImmediateCommand("/retry") {
+			t.Error("/retry should submit immediately")
+		}
+		if result := handleCommand("/retry", state); result.Action != ActionError {
+			t.Errorf("nothing sent yet: expected ActionError, got %v", result.Action)
+		}
+		state.LastInput = "hi"
+		if result := handleCommand("/retry", state); result.Action != ActionRetry {
+			t.Errorf("expected ActionRetry, got %v", result.Action)
+		}
+		handleCommand("/new", state)
+		if result := handleCommand("/retry", state); result.Action != ActionError {
+			t.Errorf("after /new: expected ActionError, got %v", result.Action)
 		}
 	})
 
@@ -748,4 +769,62 @@ func TestFormatCustomModelsList(t *testing.T) {
 			t.Errorf("expected empty-list message in output:\n%s", out)
 		}
 	})
+}
+
+// What the model is sent, and what is kept, when messages fail and are retried
+func TestSendMessageRetry(t *testing.T) {
+	var sent []string
+	var answer string // "" to fail
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Messages []struct {
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		sent = nil
+		for _, m := range body.Messages {
+			sent = append(sent, m.Content)
+		}
+		if answer == "" {
+			http.Error(w, `{"error":{"message":"no"}}`, http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = fmt.Fprintf(w, `data: {"id":"x","object":"chat.completion.chunk","model":"m","choices":[{"index":0,"delta":{"role":"assistant","content":%q},"finish_reason":"stop"}]}`+"\n\ndata: [DONE]\n\n", answer)
+	}))
+	defer srv.Close()
+	t.Setenv(llmProxyURLEnvVar, srv.URL+"/v1")
+
+	state := &SessionState{Provider: ProviderMoonshot, CurrentModel: "kimi-k3.1-pro", ProxyMode: true}
+	for _, step := range []struct {
+		name, input, answer string
+		retry               bool
+		sent, kept          string
+	}{
+		{"first message fails", "q1", "", false, "q1", ""},
+		{"retry fails too", "", "", true, "q1", ""},
+		{"retry is answered", "", "a1", true, "q1", "q1 a1"},
+		{"next message fails", "q2", "", false, "q1 a1 q2", "q1 a1"},
+		{"its retry keeps the first exchange", "", "a2", true, "q1 a1 q2", "q1 a1 q2 a2"},
+		{"failed retry of an answered message keeps the answer", "", "", true, "q1 a1 q2", "q1 a1 q2 a2"},
+		{"retry of an answered message replaces the answer", "", "a2b", true, "q1 a1 q2", "q1 a1 q2 a2b"},
+		{"the chat goes on from the new answer", "q3", "a3", false, "q1 a1 q2 a2b q3", "q1 a1 q2 a2b q3 a3"},
+	} {
+		answer = step.answer
+		_, err := sendMessage(state, step.input, step.retry, func(string) {})
+		if (err != nil) != (step.answer == "") {
+			t.Fatalf("%s: err = %v", step.name, err)
+		}
+		if got := strings.Join(sent, " "); got != step.sent {
+			t.Errorf("%s: sent %q, want %q", step.name, got, step.sent)
+		}
+		var kept []string
+		for _, m := range state.History {
+			kept = append(kept, m.Content)
+		}
+		if got := strings.Join(kept, " "); got != step.kept {
+			t.Errorf("%s: kept %q, want %q", step.name, got, step.kept)
+		}
+	}
 }
