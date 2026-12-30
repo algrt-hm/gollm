@@ -588,6 +588,7 @@ const (
 	ActionHelp                                // Show help
 	ActionMemory                              // Toggle memory mode
 	ActionNew                                 // Start a new session (clear conversation history)
+	ActionRetry                               // Send the last message again
 	ActionListModels                          // List available models
 	ActionSwitchModel                         // Switch to a different model
 	ActionListProviders                       // List available providers
@@ -621,6 +622,8 @@ type SessionState struct {
 	CustomModels   []string // live models fetched from CustomEndpoint's /models endpoint
 	SessionID      string   // X-Session-Id sent on custom endpoint requests
 	Thinking       string   // reasoning_effort sent with each message (/thinking, or -t at the start), "" for the model's default
+	LastInput      string   // the last message sent, which /retry sends again, "" if there is none
+	LastAnswered   bool     // whether LastInput was answered, i.e. is the last exchange in History
 }
 
 // handleCommand processes user input and returns what action to take
@@ -645,12 +648,21 @@ func handleCommand(input string, state *SessionState) CommandResult {
 	// Start a new session (wipe conversation history)
 	if input == "/new" {
 		state.History = nil
+		state.LastInput, state.LastAnswered = "", false
 		msg := "*New session started* - conversation history cleared"
 		if state.CustomEndpoint != "" || state.SessionID != "" {
 			state.SessionID = newSessionID()
 			msg = fmt.Sprintf("*New session started* - conversation history cleared (`%s`)", state.SessionID)
 		}
 		return CommandResult{Action: ActionNew, Message: msg}
+	}
+
+	// Send the last message again
+	if input == "/retry" {
+		if state.LastInput == "" {
+			return CommandResult{Action: ActionError, Message: "*No message to retry yet.*"}
+		}
+		return CommandResult{Action: ActionRetry}
 	}
 
 	// Memory toggle
@@ -1086,6 +1098,29 @@ func askModel(state *SessionState, input string, onText func(string)) (chatReply
 	return callChat(state.Provider, history, input, state.CurrentModel, state.ProxyMode, state.ShowCitations, state.SessionID, onText)
 }
 
+// sendMessage sends input to the model and, once it is answered, adds the exchange to
+// the history (with memory off too, in case it is turned back on). If it fails, the
+// history stays as it was. A retry sends state.LastInput instead of input; if that was
+// answered already, the model isn't shown the old exchange, and the new one replaces it.
+func sendMessage(state *SessionState, input string, retry bool, onText func(string)) (chatReply, error) {
+	history := state.History
+	if !retry {
+		state.LastInput, state.LastAnswered = input, false
+	} else if state.LastAnswered {
+		state.History = history[:len(history)-2]
+	}
+	reply, err := askModel(state, state.LastInput, onText)
+	if err != nil {
+		state.History = history
+		return reply, err
+	}
+	state.History = append(state.History,
+		ChatMessage{Role: "user", Content: state.LastInput},
+		ChatMessage{Role: "assistant", Content: reply.Text})
+	state.LastAnswered = true
+	return reply, nil
+}
+
 // InteractiveSession runs an interactive chat session with the selected model
 func InteractiveSession(o optionsStruct) {
 	provider, currentModel, passthrough := startInteractive(o)
@@ -1116,6 +1151,7 @@ func InteractiveSession(o optionsStruct) {
 - ` + "`/help`" + ` - show this help message
 - ` + "`/exit`" + `, ` + "`/quit`" + ` or ` + "`exit`" + ` - end the session
 - ` + "`/new`" + ` - start a new session (clear conversation history)
+- ` + "`/retry`" + ` - send the last message again (a new reply replaces the old one)
 - ` + "`/memory`" + ` - toggle memory mode (sends chat history to model)
 - ` + "`/model`" + ` - list available models
 - ` + "`/model <number>`" + ` - switch to a different model
@@ -1299,6 +1335,13 @@ func InteractiveSession(o optionsStruct) {
 			justRendered = true
 			continue
 
+		case ActionRetry:
+			// Say which message is sent again: it may have scrolled away
+			if !rawMode {
+				line := " Retrying: " + strings.Join(strings.Fields(state.LastInput), " ")
+				fmt.Println(paintText(uiPalette().muted, ansi.Truncate(line, textWidth(), "...")))
+			}
+
 		case ActionNone:
 			// Not a command — send to LLM
 		}
@@ -1308,18 +1351,14 @@ func InteractiveSession(o optionsStruct) {
 		spinner.Start()
 		reply := newLiveReply(spinner.Stop)
 		asked := time.Now()
-		response, err := askModel(state, input, reply.Update)
+		response, err := sendMessage(state, input, result.Action == ActionRetry, reply.Update)
 
 		if err != nil {
 			// what arrived stays on screen, but the exchange isn't kept in the history
 			reply.Abandon()
-			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			fmt.Fprintf(os.Stderr, "Error: %v\nUse /retry to send the message again.\n", err)
 			continue
 		}
-
-		// Add to history (still track it even in amnesia mode, in case user toggles back)
-		state.History = append(state.History, ChatMessage{Role: "user", Content: input})
-		state.History = append(state.History, ChatMessage{Role: "assistant", Content: response.Text})
 
 		reply.Finish(response.Text)
 		if !rawMode {
