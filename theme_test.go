@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/charmbracelet/glamour/styles"
+	"charm.land/glamour/v2/styles"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -79,6 +79,62 @@ func TestOwnStyleColours(t *testing.T) {
 	}
 }
 
+// Rules around code stay in the quote or list item the code is in
+func TestCodeInQuotesAndLists(t *testing.T) {
+	rule := func(n int) string { return strings.Repeat("─", n) }
+	for name, c := range map[string]struct{ in, want string }{
+		"quote":           {"> a\n>\n> ```\n> code\n> ```\n\nafter", "│ a\n│\n│ " + rule(18) + "\n│ code\n│ " + rule(18) + "\n\nafter"},
+		"quote at end":    {"> a\n>\n> ```\n> code\n> ```", "│ a\n│\n│ " + rule(18) + "\n│ code\n│ " + rule(18)},
+		"quote goes on":   {"> ```\n> code\n> ```\n>\n> b", "│\n│ " + rule(18) + "\n│ code\n│ " + rule(18) + "\n│\n│ b"},
+		"bars in code":    {"```\n│ \nx\n│ \n```\n\nafter", rule(20) + "\n│\nx\n│\n" + rule(20) + "\n\nafter"},
+		"starts an item":  {"- ```\n  code\n  ```\n- b", "•\n  " + rule(18) + "\n  code\n  " + rule(18) + "\n\n• b"},
+		"later in item":   {"1. a\n\n   ```\n   code\n   ```", "1. a\n   " + rule(17) + "\n   code\n   " + rule(17)},
+		"item in a quote": {"> a\n>\n> - b\n>\n>   ```\n>   code\n>   ```\n\nafter", "│ a\n│\n│ • b\n│   " + rule(16) + "\n│   code\n│   " + rule(16) + "\n\nafter"},
+	} {
+		lines := strings.Split(strings.Trim(ansi.Strip(testRender(t)(c.in, 20)), "\n"), "\n")
+		for i := range lines {
+			lines[i] = strings.TrimRight(lines[i], " ")
+		}
+		if got := strings.Join(lines, "\n"); got != c.want {
+			t.Errorf("%s: got\n%s\nwant\n%s", name, got, c.want)
+		}
+	}
+}
+
+// Links in tables show their whole URL
+func TestTableLinks(t *testing.T) {
+	out := ansi.Strip(testRender(t)("| a | b |\n|---|---|\n| [docs](https://example.com/docs) | https://example.com/bare |", 20))
+	for _, want := range []string{"docs https://example.com/docs", "https://example.com/bare"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("no %q in\n%s", want, out)
+		}
+	}
+}
+
+// Links show their URL and leave no hyperlink sequences behind, which would end up in
+// pipes and files
+func TestNoHyperlinkSequences(t *testing.T) {
+	notty, err := newMarkdownRenderer(*styles.DefaultStyles[styles.NoTTYStyle], false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, render := range map[string]func(string, int) (string, error){
+		"notty": notty,
+		"own":   func(in string, width int) (string, error) { return testRender(t)(in, width), nil },
+	} {
+		out, err := render("See [the docs](https://example.com/docs) and https://example.com/bare", 30)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(out, "\x1b]") {
+			t.Errorf("%s: hyperlink sequence in %q", name, out)
+		}
+		if text := ansi.Strip(out); !strings.Contains(text, "the docs") || !strings.Contains(text, "https://example.com/docs") || !strings.Contains(text, "https://example.com/bare") {
+			t.Errorf("%s: link text or URL missing in %q", name, out)
+		}
+	}
+}
+
 // GLAMOUR_STYLE takes a name or a file, and neither shows the code block marks
 func TestGlamourStyleOverride(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "style.json")
@@ -108,7 +164,7 @@ func TestGlamourStyleOverride(t *testing.T) {
 		t.Error("expected an error for a style that doesn't exist")
 	}
 	// glow's default: the same as not set
-	t.Setenv("GLAMOUR_STYLE", styles.AutoStyle)
+	t.Setenv("GLAMOUR_STYLE", autoStyle)
 	if _, _, err := markdownStyle(); err != nil {
 		t.Errorf("auto: %v", err)
 	}

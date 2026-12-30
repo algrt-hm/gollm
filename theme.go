@@ -9,9 +9,9 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/charmbracelet/glamour"
-	glamouransi "github.com/charmbracelet/glamour/ansi"
-	"github.com/charmbracelet/glamour/styles"
+	"charm.land/glamour/v2"
+	glamouransi "charm.land/glamour/v2/ansi"
+	"charm.land/glamour/v2/styles"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/muesli/termenv"
 	"golang.org/x/term"
@@ -145,6 +145,9 @@ func newMark(first int) string {
 	return string(mark)
 }
 
+// autoStyle is glow's name for choosing a style by the terminal's background
+const autoStyle = "auto"
+
 // markdownStyle is the glamour style to render with and whether it is gollm's own.
 //
 // GLAMOUR_STYLE (as used by glow) overrides it: "dark", "light", "notty", "dracula",
@@ -153,7 +156,7 @@ func newMark(first int) string {
 // margin removed so output sits flush against the left edge.
 func markdownStyle() (style glamouransi.StyleConfig, own bool, err error) {
 	name := os.Getenv("GLAMOUR_STYLE")
-	if name == "" || name == styles.AutoStyle {
+	if name == "" || name == autoStyle {
 		if _, _, ok := stdoutSize(); ok {
 			return ownStyle(os.Getenv("NO_COLOR") == "", darkBackground()), true, nil
 		}
@@ -242,7 +245,12 @@ var markdownRenderer = sync.OnceValues(func() (func(text string, width int) (str
 func newMarkdownRenderer(style glamouransi.StyleConfig, own bool) (func(string, int) (string, error), error) {
 	style.CodeBlock.BlockPrefix = codeStart + "\n" + style.CodeBlock.BlockPrefix
 	style.CodeBlock.BlockSuffix += codeEnd + "\n"
-	options := []glamour.TermRendererOption{glamour.WithStyles(style), glamour.WithWordWrap(0)}
+	options := []glamour.TermRendererOption{
+		glamour.WithStyles(style),
+		glamour.WithWordWrap(0),
+		// listed under the table, URLs are cut to fit the width, and there is none
+		glamour.WithInlineTableLinks(true),
+	}
 	if own {
 		options = append(options, glamour.WithChromaFormatter("terminal16"))
 	}
@@ -281,6 +289,8 @@ func finishRender(out string, width int, rule string) string {
 	var lines []string
 	var style string
 	inCode := false
+	var before []cell   // what comes before each line of the code block: quote bars, indentation
+	emptyQuote := false // the last line is an empty one of a quote
 	add := func(cells []cell) {
 		blank := strings.TrimSpace(cellText(cells)) == ""
 		if blank && !inCode && len(lines) > 0 && lines[len(lines)-1] == "" {
@@ -295,10 +305,10 @@ func finishRender(out string, width int, rule string) string {
 		}
 		lines = append(lines, joinCells(cells))
 	}
-	addRule := func(indent int) {
+	addRule := func(before []cell) {
 		if rule != "" {
 			r := []rune(rule)
-			lines = append(lines, strings.Repeat(" ", indent)+ruleStyle(string(r[:max(len(r)-indent, 1)])))
+			lines = append(lines, joinCells(before)+ruleStyle(string(r[:max(len(r)-cellWidth(before), 1)])))
 		}
 	}
 
@@ -306,22 +316,32 @@ func finishRender(out string, width int, rule string) string {
 		var cells []cell
 		cells, style = splitCells(line, style)
 		text := cellText(cells)
-		if muted := uiPalette().muted; rule != "" && muted != "" && !inCode {
-			for i := range []rune(quoteRe.FindString(text)) {
+		bars := len([]rune(quoteRe.FindString(text)))
+		if inCode { // the code may have bars of its own
+			bars = min(bars, len([]rune(quoteRe.FindString(cellText(before)))))
+		}
+		if muted := uiPalette().muted; rule != "" && muted != "" {
+			for i := range bars {
 				cells[i].style = "\x1b[" + muted + "m"
 			}
 		}
+		if emptyQuote && bars == 0 {
+			lines[len(lines)-1] = "" // the quote is over: glamour ends one with code in this way
+		}
+		emptyQuote = !inCode && bars > 0 && strings.TrimSpace(cellText(cells[bars:])) == ""
 		switch {
 		case strings.HasSuffix(text, codeStart):
+			before = cells[:len(cells)-markLength]
+			addRule(before)
 			inCode = true
-			addRule(ansi.StringWidth(strings.TrimSuffix(text, codeStart)))
 		case strings.HasSuffix(text, codeEnd):
 			// a block still being written may have no line break after its last line
-			if text = strings.TrimSuffix(text, codeEnd); strings.TrimSpace(text) != "" {
-				add(cells[:len(cells)-markLength])
+			cells = cells[:len(cells)-markLength]
+			if strings.TrimSpace(cellText(cells[min(bars, len(cells)):])) != "" {
+				add(cells)
 			}
 			inCode = false
-			addRule(len(text) - len(strings.TrimLeft(text, " ")))
+			addRule(before)
 		case width > 0 && !inCode && !tableLineRe.MatchString(text):
 			for _, wrapped := range wrapCells(cells, text, width) {
 				add(wrapped)
@@ -331,6 +351,9 @@ func finishRender(out string, width int, rule string) string {
 		default:
 			add(cells)
 		}
+	}
+	if emptyQuote {
+		lines = lines[:len(lines)-1]
 	}
 	return strings.Join(lines, "\n") + "\n\n"
 }
@@ -362,6 +385,10 @@ func splitCells(line string, style string) ([]cell, string) {
 			style = ""
 		case strings.HasPrefix(seq, "\x1b[") && strings.HasSuffix(seq, "m"):
 			style += seq
+		case strings.HasPrefix(seq, "\x1b]8;"):
+			// glamour makes links clickable (OSC 8) even when writing to a pipe. The URL is
+			// shown as well, so nothing is lost without, and a link that wraps would
+			// otherwise be left open at the end of a line.
 		default:
 			cells = append(cells, cell{seq, style, width})
 		}
