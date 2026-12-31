@@ -546,6 +546,17 @@ func (r *MultilineReader) ReadMultiline() (string, error) {
 	}
 }
 
+// enter shows text at the prompt and adds it to the input history, as if it had been
+// typed and submitted: it is how a prompt given on the command line starts the chat
+func (r *MultilineReader) enter(text string) {
+	r.history = append(r.history, text)
+	if width, height, ok := stdoutSize(); ok {
+		buf := []rune(text)
+		text, _ = drawInput(layoutInput(buf, len(buf), width), 0, height, true)
+	}
+	fmt.Println(text)
+}
+
 // readLineFallback uses simple line reading when raw mode is unavailable
 func (r *MultilineReader) readLineFallback() (string, error) {
 	reader := bufio.NewReader(os.Stdin)
@@ -1121,7 +1132,8 @@ func sendMessage(state *SessionState, input string, retry bool, onText func(stri
 	return reply, nil
 }
 
-// InteractiveSession runs an interactive chat session with the selected model
+// InteractiveSession runs an interactive chat session with the selected model. A prompt
+// given on the command line is its first input, handled just as if it had been typed.
 func InteractiveSession(o optionsStruct) {
 	provider, currentModel, passthrough := startInteractive(o)
 
@@ -1189,6 +1201,7 @@ func InteractiveSession(o optionsStruct) {
 	mlReader := NewMultilineReader()
 	// Track if we just rendered something with glamour (which adds its own trailing newline)
 	justRendered := true
+	firstInput := strings.TrimSpace(o.promptText)
 
 	for {
 		if justRendered {
@@ -1198,13 +1211,19 @@ func InteractiveSession(o optionsStruct) {
 		}
 		justRendered = false
 
-		input, err := mlReader.ReadMultiline()
-		if err != nil {
-			RenderWithGlamourPtr("\n*Goodbye!*")
-			return
+		var input string
+		if firstInput != "" {
+			input, firstInput = firstInput, ""
+			mlReader.enter(input)
+		} else {
+			var err error
+			input, err = mlReader.ReadMultiline()
+			if err != nil {
+				RenderWithGlamourPtr("\n*Goodbye!*")
+				return
+			}
+			input = strings.TrimSpace(input)
 		}
-
-		input = strings.TrimSpace(input)
 
 		result := handleCommand(input, state)
 

@@ -278,6 +278,13 @@ func TestDryRunInteractivePlan(t *testing.T) {
 			t.Errorf("plan lacks %q:\n%s", want, plan)
 		}
 	}
+	if strings.Contains(plan, "First message") {
+		t.Errorf("plan names a first message, but none was given:\n%s", plan)
+	}
+	o.promptText = "hi"
+	if plan := dryRunInteractivePlan(o, ProviderClaude, "claude-opus-5-6"); !strings.Contains(plan, "First message: \"hi\" (2 characters, 1 line)\n") {
+		t.Errorf("plan lacks the first message:\n%s", plan)
+	}
 }
 
 func TestDryRunListPlan(t *testing.T) {

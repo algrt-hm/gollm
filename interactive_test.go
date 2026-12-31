@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -825,6 +826,50 @@ func TestSendMessageRetry(t *testing.T) {
 		}
 		if got := strings.Join(kept, " "); got != step.kept {
 			t.Errorf("%s: kept %q, want %q", step.name, got, step.kept)
+		}
+	}
+}
+
+// gollm -i "question" sends the question first, then the chat carries on from the reply
+func TestInteractivePromptArgument(t *testing.T) {
+	var sent [][]string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Messages []struct{ Content string }
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("%s: %v", r.URL.Path, err)
+		}
+		var messages []string
+		for _, m := range body.Messages {
+			messages = append(messages, m.Content)
+		}
+		sent = append(sent, messages)
+		sse(w, delta(fmt.Sprintf("reply %d", len(sent)), ""), "[DONE]")
+	}))
+	defer srv.Close()
+
+	for _, c := range []struct {
+		prompt string
+		want   string
+	}{
+		{" first question ", "[[first question] [first question reply 1 follow up]]"},
+		{"/memory", "[[follow up]]"}, // a command is run, not sent
+		{" ", "[[follow up]]"},
+	} {
+		sent = nil
+		cmd := exec.Command(os.Args[0], "-i", "--openai", c.prompt)
+		cmd.Env = append(os.Environ(), runAsGollmEnvVar+"=1", openAIBaseURLEnvVar+"="+srv.URL+"/v1", openAIModelEnvVar+"=test-model")
+		cmd.Stdin = strings.NewReader("follow up\n")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("%q: %v\n%s", c.prompt, err, out)
+		}
+		if got := fmt.Sprint(sent); got != c.want {
+			t.Errorf("%q: sent %s, want %s\n%s", c.prompt, got, c.want, out)
+		}
+		if p := strings.TrimSpace(c.prompt); p != "" && !strings.Contains(string(out), "> "+p+"\n") {
+			t.Errorf("%q isn't shown at the prompt:\n%s", c.prompt, out)
 		}
 	}
 }

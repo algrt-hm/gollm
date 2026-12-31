@@ -16,6 +16,7 @@ Use the `-i` flag for multi-turn conversations with a single model:
 
 - `gollm -i` - Interactive chat (auto-selects provider: Claude > ChatGPT > DeepSeek > Moonshot > Gemini > Perplexity > Cerebras)
 - `gollm -i -o` - Interactive chat with ChatGPT (or `gollm -i --openai`: each provider flag has a long form, and `--chatgpt` and `--claude` work too)
+- `gollm -i -o "What is a monad?"` - Send a first message, then carry on the chat from the reply (the message goes last, after any options)
 - `gollm -i -g` - Interactive chat with Gemini
 - `gollm -i -c` - Interactive chat with Cerebras
 - `gollm -i -a` - Interactive chat with Claude
@@ -137,7 +138,7 @@ cat my_document.txt | gollm --dry-run --thinking high "Summarize this text"
 gollm --dry-run -i -m openrouter/openai/gpt-4o-mini
 ```
 
-A dry run makes the same checks as the real run, and stops with the same message (and exit status) if one fails. The one request it sends is LLM Proxy's health check, because that check decides the route. It never asks a custom endpoint's `/models`. With `-i` it describes the chat without starting it, and with `-lg`, `-lo` or `-la` it says where the list would come from. With no prompt it reports that gollm would ask for one, rather than waiting for you to type it.
+A dry run makes the same checks as the real run, and stops with the same message (and exit status) if one fails. The one request it sends is LLM Proxy's health check, because that check decides the route. It never asks a custom endpoint's `/models`. With `-i` it describes the chat, and the first message if one was given, without starting it, and with `-lg`, `-lo` or `-la` it says where the list would come from. With no prompt it reports that gollm would ask for one, rather than waiting for you to type it.
 
 ### Custom OpenAI-compatible endpoints
 
@@ -168,7 +169,7 @@ gollm [options] [model]
 options:
 -h, --help                  show (this) help
 -v, --version               show version
--i, --interactive           interactive chat mode (requires single model, auto-selects first available)
+-i, --interactive           interactive chat mode (requires single model, auto-selects first available); a prompt, if given, is sent as the first message
 -b, --bypass                bypass LLM Proxy (proxy is used automatically when LLM_PROXY_URL is set)
 -lg, --list-gemini          list Gemini models
 -lo, --list-openai          list OpenAI models

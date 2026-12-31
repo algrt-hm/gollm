@@ -166,6 +166,9 @@ func dryRunInteractivePlan(o optionsStruct, p Provider, model string) string {
 	var b strings.Builder
 	b.WriteString(dryRunHeading)
 	b.WriteString("Mode: interactive chat (not started)\n")
+	if prompt := strings.TrimSpace(o.promptText); prompt != "" {
+		fmt.Fprintf(&b, "First message: %s\n", dryRunPrompt(prompt))
+	}
 	fmt.Fprintf(&b, "Route: %s\n", dryRunRoute(o))
 	if o.reasoningEffort != "" {
 		// the chat starts at the model's default instead when it does not take the -t level

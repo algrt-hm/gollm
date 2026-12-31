@@ -423,7 +423,7 @@ func PrintUsage(includeAllKeys bool) string {
 options:
 -h, --help	show (this) help
 -v, --version	show version
--i, --interactive	interactive chat mode (requires single model, auto-selects first available)
+-i, --interactive	interactive chat mode (requires single model, auto-selects first available); a prompt, if given, is sent as the first message
 -b, --bypass	bypass LLM Proxy (proxy is used automatically when LLM_PROXY_URL is set)
 -lg, --list-gemini	list Gemini models
 -lo, --list-openai	list OpenAI models
